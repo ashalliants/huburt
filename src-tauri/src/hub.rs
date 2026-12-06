@@ -973,15 +973,24 @@ impl Hub {
                 });
             }
             "wake_ready" if value == serde_json::Value::Bool(true) => {
-                self.with(|c, _| {
-                    if let Some(s) = c.svcs.get_mut(id) {
-                        if s.wake_session && !s.ready_fired {
-                            s.ready_fired = true;
-                            crate::log(&format!("{id} ready after {}s", s.wake_started.elapsed().as_secs()));
-                            c.extend_wake(id);
-                        }
-                    }
+                let read_meetings = self.with(|c, _| {
+                    let visible = c.is_visible(id);
+                    let Some(s) = c.svcs.get_mut(id) else { return false };
+                    if !s.wake_session || s.ready_fired { return false; }
+                    s.ready_fired = true;
+                    crate::log(&format!("{id} ready after {}s", s.wake_started.elapsed().as_secs()));
+                    c.extend_wake(id);
+                    // Calendar (out of sight): stay awake while its meetings are read (the `events` probe ends the wake)
+                    let read = id == "calendar" && !visible;
+                    if read { if let Some(s) = c.svcs.get_mut(id) { s.wake_deadline = Some(Instant::now() + Duration::from_secs(45)); } }
+                    read
                 });
+                if read_meetings { webviews::eval(self, id, crate::calendar::READ_JS); }
+            }
+            "events" if id == "calendar" => {
+                crate::calendar::set(crate::calendar::parse(&value));
+                // done: let the wake end now (the next tick closes the page)
+                self.with(|c, _| { if let Some(s) = c.svcs.get_mut(id) { if s.wake_session { s.wake_deadline = Some(Instant::now()); } } });
             }
             "loggedout" | "loggedout_then_unload" => {
                 let then_unload = kind == "loggedout_then_unload";

@@ -115,9 +115,16 @@ By default Huburt shows Gmail's "important unread" count, which matches the Inbo
 Slack, Gmail, WhatsApp Web and Google Calendar, and only those. The list is fixed in the code; there is no setting to add
 another. Adding a service means adding a poller and an entry in `services.rs` (see [Contributing](../CONTRIBUTING.md)).
 
-Calendar signs in with the same Google account as Gmail, so if Gmail is signed in, so is Calendar. It is only loaded while
-you look at it (and for five minutes after), so it costs nothing in the background. Joining a Google Meet, Zoom or Teams
-call from it opens the call in your browser, where your camera and microphone are set up.
+Calendar signs in with the same Google account as Gmail, so if Gmail is signed in, so is Calendar. Joining a Google Meet,
+Zoom or Teams call from it opens the call in your browser, where your camera and microphone are set up.
+
+### Does Huburt remind me about meetings?
+
+Yes, while Calendar is turned on. A minute before each meeting a banner shows its title; click it, or its Join button, to
+open the video call in your browser. A meeting with no call link opens Calendar instead. To read your meetings, Huburt
+opens Calendar out of sight every half hour for a few seconds, then closes it again, so it costs almost nothing. A
+meeting added less than half an hour before it starts may be missed. Muting Calendar, or pausing all banners, also
+silences the reminders.
 
 ### Can I use more than one Slack workspace?
 

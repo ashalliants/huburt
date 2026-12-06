@@ -9,6 +9,7 @@ mod gmail;
 mod http;
 mod hub;
 mod menus;
+mod calendar;
 mod native;
 mod page_tools;
 mod poller_actor;
@@ -72,12 +73,17 @@ pub fn notify_with(title: &str, body: &str, info: std::collections::HashMap<Stri
 /// A banner was clicked, or one of its buttons pressed.
 fn banner_event(hub: &Arc<Hub>, e: banner::Event) {
     match e {
+        // Join a meeting: always in the browser (calendar.rs only keeps https video call links)
+        banner::Event::Action { action, info, .. } if action == "join" => {
+            if let Some(link) = info.get("join") { native::open_url(link); }
+        }
         banner::Event::Action { action, info, text } => hub.handle_action(action, info, text),
         banner::Event::Open { info } => {
             // greeting: open on whatever needs you most; otherwise on the service the banner was about
             if info.contains_key("greeting") || info.contains_key("open") { webviews::show_window(hub, true); }
             if let Some(path) = info.get("reveal") { native::reveal_file(std::path::Path::new(path)); }
             if info.contains_key("folder") { native::open_folder(&downloads::folder(hub)); }
+            if let Some(link) = info.get("join") { native::open_url(link); }
             if let Some(id) = info.get("service") {
                 hub.select(id);
                 webviews::show_window(hub, false);
@@ -189,6 +195,7 @@ pub fn run() {
             if first_run { hub.save_settings(); }
             if first_run { native::set_login_item(true); }
             updates::start(&hub);
+            calendar::start(&hub);
             spawn_test_hooks(hub);
             Ok(())
         })
@@ -223,8 +230,17 @@ fn spawn_test_hooks(hub: Arc<Hub>) {
                 "online" => h.set_slack_online_mode(&p[1]),
                 "ua" => { if let Some(d) = services::service(&p[1]) { webviews::eval(&h, d.id, &services::probe_js(d.id, "test", "navigator.userAgent")); } }
                 "probe" => { if let Some(d) = services::service(&p[1]) { webviews::eval(&h, d.id, &services::probe_js(d.id, "test", "1 + 1")); } }
+                // logs the value of the expression in HUB_TEST_JS on that service's page (for page structure, not content)
+                "js" => {
+                    // js:<service>:<seconds> runs HUB_TEST_JS; js:<service>:<VAR>:<seconds> runs the expression in VAR
+                    let var = if p.len() > 3 { p[2].clone() } else { "HUB_TEST_JS".into() };
+                    let js = std::env::var(var).unwrap_or_default();
+                    if let Some(d) = services::service(&p[1]) { webviews::eval(&h, d.id, &services::probe_js(d.id, "test", &js)); }
+                }
                 "disable" => h.set_enabled(&p[1], false),
                 "enable" => h.set_enabled(&p[1], true),
+                // a pretend meeting starting in p[1] seconds, to see its reminder (replaces the meetings read from the page)
+                "meeting" => calendar::add_test_meeting(p[1].parse().unwrap_or(65)),
                 _ => {}
             });
             log(&format!("TEST step {step}"));
