@@ -291,7 +291,7 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
         if internal { h.navigate(id, url.as_str()); } else { crate::native::open_url(url.as_str()); }
         NewWindowResponse::Deny
     });
-    let (h, in_flight) = (hub.clone(), crate::downloads::InFlight::default());
+    let (h, in_flight) = (hub.clone(), crate::downloads::InFlight::shared());
     b = b.on_download(move |_wv, event| {
         // Downloads go to the Downloads folder (or the one chosen in the menu), and say when they're done
         match event {

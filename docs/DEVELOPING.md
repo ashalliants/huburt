@@ -133,6 +133,8 @@ new). Windows has no keychain approval to protect, so there it is one ordinary p
 - `HUB_LOG_FILE=<path>` writes the log somewhere else (to test a second copy without mixing its log with your own).
 - `HUB_NO_UPDATES=1` stops an installed copy checking for updates.
 - `HUB_TEST_STORES=1` gives the pages separate, empty logins, so a test copy never touches the sessions of the Huburt you use.
+- Any of `HUB_SETTINGS_DIR`, `HUB_LOG_FILE` or `HUB_TEST_STORES` makes a test copy, which runs beside your Huburt instead of
+  handing over to it (normally a second launch just brings the running one to the front).
 - `ua:<service>` as a `HUB_TEST_STEPS` step logs the user agent that service's page reports (`ua:gmail:3`).
 - macOS: run the bundle with `open -n --env NAME=value --stdout f --stderr f Huburt.app`. `HUBURT_CORE=<path>` loads a
   different core library.
