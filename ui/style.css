@@ -249,3 +249,28 @@ body {
   font-weight: 600;
 }
 #offline svg { width: 20px; height: 20px; }
+
+/* A downloaded update, waiting for a restart */
+#update {
+  margin-top: auto;
+  margin-bottom: 12px;
+  width: 68px;
+  padding: 7px 2px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: default;
+}
+#update:hover { filter: brightness(1.15); }
+#update svg { width: 20px; height: 20px; }
+/* Both at the foot of the sidebar: offline above the update */
+#offline + #update { margin-top: 0; }

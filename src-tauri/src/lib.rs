@@ -18,6 +18,7 @@ mod settings;
 mod slack;
 mod tray;
 mod types;
+mod updates;
 mod ui_thread;
 mod webviews;
 mod window_place;
@@ -102,6 +103,9 @@ fn show_menu(hub: H, id: String, x: f64, y: f64) { menus::show_service_menu(&hub
 fn reload(hub: H, id: String) { hub.reload(&id); }
 #[tauri::command]
 fn set_enabled(hub: H, id: String, enabled: bool) { hub.set_enabled(&id, enabled); }
+/// "Restart to Update" in the sidebar.
+#[tauri::command]
+fn restart_to_update(hub: H) { updates::restart_now(&hub); }
 /// Huburt's own page reports the network going and coming back (navigator.onLine).
 #[tauri::command]
 fn network(hub: H, online: bool) { hub.with(|c, a| c.set_offline(!online, std::time::Instant::now(), a)); }
@@ -150,8 +154,9 @@ pub fn run() {
             if args.iter().any(|a| a == "--hidden") { return; }
             if let Some(hub) = app.try_state::<Arc<Hub>>() { webviews::show_window(&hub, true); }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            get_state, select, reorder, show_menu, reload, set_enabled, page_notify, page_probe, open_external, shortcut, network
+            get_state, select, reorder, show_menu, reload, set_enabled, page_notify, page_probe, open_external, shortcut, network, restart_to_update
         ])
         .on_menu_event(|app, e| {
             if let Some(hub) = app.try_state::<Arc<Hub>>() { menus::handle(&hub, &e); }
@@ -179,6 +184,7 @@ pub fn run() {
             };
             if first_run { hub.save_settings(); }
             if first_run { native::set_login_item(true); }
+            updates::start(&hub);
             spawn_test_hooks(hub);
             Ok(())
         })

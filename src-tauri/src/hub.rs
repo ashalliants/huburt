@@ -171,6 +171,8 @@ pub struct StateView {
     selected: String,
     paused: bool,
     offline: bool,
+    /// A downloaded update waiting for a restart (its version).
+    update_ready: Option<String>,
     services: HashMap<&'static str, ServiceView>,
 }
 
@@ -290,6 +292,7 @@ impl Core {
             selected: self.selected.clone(),
             paused: self.is_paused(),
             offline: self.offline,
+            update_ready: crate::updates::ready_version(),
             services: self.svcs.iter().map(|(id, s)| (*id, ServiceView {
                 name: s.def.name, icon: s.def.icon, enabled: s.enabled, unread: s.unread, quiet: s.quiet,
                 signed_out: s.signed_out, muted: self.is_muted(id), waking: s.waking() && s.enabled,
