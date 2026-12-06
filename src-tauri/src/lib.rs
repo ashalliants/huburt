@@ -142,14 +142,17 @@ pub extern "C" fn huburt_main() {
 
 pub fn run() {
     let hidden = std::env::args().any(|a| a == "--hidden");
-    tauri::Builder::default()
-        // Must be the first plugin. Launching Huburt again (e.g. the pinned taskbar icon while it sits in the tray) hands
-        // over to the running copy and exits, so there is only ever one instance.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // Must be the first plugin. Launching Huburt again (e.g. the pinned taskbar icon while it sits in the tray) hands
+    // over to the running copy and exits, so there is only ever one instance. A test copy runs beside it instead.
+    if !native::is_test_copy() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A relaunch with --hidden (login item) shouldn't pop the window; anything else brings it to the front.
             if args.iter().any(|a| a == "--hidden") { return; }
             if let Some(hub) = app.try_state::<Arc<Hub>>() { webviews::show_window(&hub, true); }
-        }))
+        }));
+    }
+    builder
         .invoke_handler(tauri::generate_handler![
             get_state, select, reorder, show_menu, reload, set_enabled, page_notify, page_probe, open_external, shortcut, network
         ])

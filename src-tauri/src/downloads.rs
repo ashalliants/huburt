@@ -40,6 +40,12 @@ pub fn unique_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Pa
 pub struct InFlight(Arc<Mutex<HashMap<String, Vec<PathBuf>>>>);
 
 impl InFlight {
+    /// The one list every page uses: the downloads folder is shared, so the reservations must be too.
+    pub fn shared() -> InFlight {
+        static ALL: std::sync::OnceLock<InFlight> = std::sync::OnceLock::new();
+        ALL.get_or_init(InFlight::default).clone()
+    }
+
     /// A page asked to download `url`, suggesting `destination`: decide where it really goes.
     pub fn requested(&self, hub: &Arc<Hub>, url: &str, destination: &mut PathBuf) {
         let dir = folder(hub);
@@ -125,6 +131,17 @@ mod tests {
         // once both are done, the name is free again (the file itself then exists, which `exists` checks)
         fl.reserve(dir, "https://x/other", &mut c, |_| false);
         assert_eq!(c, Path::new("/dl/report.pdf"));
+    }
+
+    #[test]
+    fn every_page_shares_one_list_of_downloads() {
+        let (slack, gmail) = (InFlight::shared(), InFlight::shared());
+        let (mut a, mut b) = (PathBuf::from("same.pdf"), PathBuf::from("same.pdf"));
+        slack.reserve(Path::new("/shared-test"), "https://slack/f", &mut a, |_| false);
+        gmail.reserve(Path::new("/shared-test"), "https://gmail/f", &mut b, |_| false);
+        assert_ne!(a, b, "two services downloading the same name at once get different files");
+        slack.take("https://slack/f", Some(&a));
+        gmail.take("https://gmail/f", Some(&b));
     }
 
     #[test]
