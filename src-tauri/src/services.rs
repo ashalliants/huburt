@@ -136,6 +136,13 @@ const fn store(last: u8) -> [u8; 16] {
     [0x6F, 0x1B, 0x0A, 0x10, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 1, last]
 }
 
+/// A service's store for a test copy (`HUB_TEST_STORES`): a different identifier, so different logins.
+#[cfg(any(target_os = "macos", test))]
+pub fn test_store(mut id: [u8; 16]) -> [u8; 16] {
+    id[14] = 0x7E;
+    id
+}
+
 pub static SERVICES: &[Service] = &[
     Service {
         id: "slack", name: "Slack", icon: "slack",
@@ -197,7 +204,7 @@ pub fn service(id: &str) -> Option<&'static Service> { SERVICES.iter().find(|s| 
 /// images) so nothing is inverted with nothing to undo it.
 pub fn dark_filter_js(native_dark_class: Option<&str>) -> String {
     let target = native_dark_class.map(|c| format!("html:has(body:not(.{c}))")).unwrap_or_else(|| "html".into());
-    let media = ["img", "picture", "video", "canvas", "svg image", "[style*=\\\"background-image\\\"]"]
+    let media = ["img", "picture", "video", "canvas", "svg image", "[style*=\\\"background-image\\\"]", "[data-hub-overlay]"]
         .iter().map(|s| format!("{target} {s}")).collect::<Vec<_>>().join(", ");
     format!(
         r#"(function () {{
@@ -238,19 +245,191 @@ pub fn notification_shim_js(service_id: &str) -> String {
     )
 }
 
-/// Ctrl+1..9 (switch service), Ctrl+R (reload), Ctrl+W / Ctrl+H (hide to the tray). Injected into service pages where
-/// there is no app menu to own these shortcuts (Windows).
+/// Ctrl+1..9 (switch service), Ctrl+Tab / Ctrl+Shift+Tab (next / previous service), Ctrl+R (reload), Ctrl+W / Ctrl+H (hide
+/// to the tray), Ctrl+plus / minus / 0 and Ctrl+mouse wheel (zoom). Injected into service pages where there is no app menu to
+/// own these shortcuts (Windows).
 #[cfg(any(not(target_os = "macos"), test))]
 pub fn shortcuts_js() -> &'static str {
     r#"(function () {
-  function send(kind, n) { try { window.__TAURI_INTERNALS__.invoke('shortcut', { kind: kind, n: n || null }); } catch (_) {} }
+  function send(kind, n) { try { window.__TAURI_INTERNALS__.invoke('shortcut', { kind: kind, n: n === undefined ? null : n }); } catch (_) {} }
+  function take(e) { e.preventDefault(); e.stopPropagation(); }
   window.addEventListener('keydown', function (e) {
-    if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (!e.ctrlKey || e.metaKey || e.altKey) return;
     var k = e.key.toLowerCase();
-    if (/^[1-9]$/.test(k)) { e.preventDefault(); e.stopPropagation(); send('select', Number(k)); }
-    else if (k === 'r') { e.preventDefault(); e.stopPropagation(); send('reload'); }
-    else if (k === 'w' || k === 'h') { e.preventDefault(); e.stopPropagation(); send('hide'); }
+    if (k === 'tab') { take(e); send('step', e.shiftKey ? -1 : 1); return; }
+    if (e.key === '+' || k === '=') { take(e); send('zoom', 1); return; }
+    if (e.shiftKey) return;
+    if (/^[1-9]$/.test(k)) { take(e); send('select', Number(k)); }
+    else if (k === 'r') { take(e); send('reload'); }
+    else if (k === 'w' || k === 'h') { take(e); send('hide'); }
+    else if (k === '-') { take(e); send('zoom', -1); }
+    else if (k === '0') { take(e); send('zoom', 0); }
   }, true);
+  var lastWheel = 0;
+  window.addEventListener('wheel', function (e) {
+    if (!e.ctrlKey || e.deltaY === 0) return;
+    e.preventDefault();
+    var now = Date.now();
+    if (now - lastWheel < 120) return;   // one step per notch, however fast the wheel spins
+    lastWheel = now;
+    send('zoom', e.deltaY < 0 ? 1 : -1);
+  }, { capture: true, passive: false });
+})();"#
+}
+
+/// The mouse's back and forward buttons (macOS: WebKit doesn't act on them by itself).
+#[cfg(any(target_os = "macos", test))]
+pub fn mouse_history_js() -> &'static str {
+    r#"(function () {
+  window.addEventListener('mouseup', function (e) {
+    if (e.button === 3) { e.preventDefault(); history.back(); }
+    else if (e.button === 4) { e.preventDefault(); history.forward(); }
+  }, true);
+})();"#
+}
+
+/// The find bar (macOS; Windows has WebView2's own). Opened from the app menu (Cmd+F, Cmd+G, Cmd+Shift+G), which calls
+/// `window.__hubFind.open() / next() / prev()`. It highlights every match and says "3 of 17", without moving the page's
+/// selection or focus. Its keys are kept from the page's own shortcuts (Slack and Gmail have many) by a listener registered
+/// before any of the page's, which stops them going further; typing still works because that is the key's default action.
+#[cfg(any(target_os = "macos", test))]
+pub fn find_bar_js() -> &'static str {
+    r#"(function () {
+  if (window.top !== window) return;
+  var host = null, input = null, count = null, matches = [], current = -1, timer = 0;
+  var hasHighlights = typeof Highlight === 'function' && window.CSS && CSS.highlights;
+  // One pair of highlights, registered once and changed in place: WebKit doesn't repaint text whose highlight was replaced by
+  // a new object in the registry, which left old matches painted after a new search.
+  var hlAll = null, hlCurrent = null;
+  function highlights() {
+    if (!hlAll) { hlAll = new Highlight(); hlCurrent = new Highlight(); CSS.highlights.set('hub-find', hlAll); CSS.highlights.set('hub-find-current', hlCurrent); }
+  }
+  var css = '::highlight(hub-find){background:#ffe56b;color:#000}::highlight(hub-find-current){background:#ff9a3c;color:#000}';
+  function addPageStyle() {
+    if (window.__hubFindStyle) return;
+    window.__hubFindStyle = true;
+    try { var s = new CSSStyleSheet(); s.replaceSync(css); document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]); } catch (_) {}
+  }
+  function build() {
+    host = document.createElement('div');
+    host.setAttribute('data-hub-overlay', 'find');
+    host.style.cssText = 'all:initial;position:fixed;top:10px;right:16px;z-index:2147483647;';
+    var root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<style>' +
+      ':host{color-scheme:light dark}' +
+      '.bar{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 10px;border-radius:10px;font:13px -apple-system,system-ui,sans-serif;' +
+      'background:rgba(250,250,250,.97);color:#1d1d1f;box-shadow:0 4px 18px rgba(0,0,0,.18),0 0 0 .5px rgba(0,0,0,.18)}' +
+      '@media (prefers-color-scheme:dark){.bar{background:rgba(44,44,46,.97);color:#f5f5f7;box-shadow:0 4px 18px rgba(0,0,0,.5),0 0 0 .5px rgba(255,255,255,.15)}}' +
+      'input{width:190px;font:inherit;padding:4px 8px;border-radius:6px;border:1px solid rgba(127,127,127,.45);background:transparent;color:inherit;outline:none}' +
+      'input:focus{border-color:#0a84ff;box-shadow:0 0 0 3px rgba(10,132,255,.25)}' +
+      '.count{min-width:64px;text-align:right;opacity:.7;font-variant-numeric:tabular-nums}.count.none{color:#ff453a;opacity:1}' +
+      'button{font:inherit;border:0;background:transparent;color:inherit;width:26px;height:26px;border-radius:6px;cursor:default;display:grid;place-items:center;padding:0}' +
+      'button:hover{background:rgba(127,127,127,.2)}</style>' +
+      '<div class="bar" role="search"><input type="text" placeholder="Find on this page" aria-label="Find on this page" spellcheck="false">' +
+      '<span class="count" aria-live="polite"></span>' +
+      '<button type="button" data-a="prev" title="Previous match (Shift+Return)" aria-label="Previous match"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>' +
+      '<button type="button" data-a="next" title="Next match (Return)" aria-label="Next match"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>' +
+      '<button type="button" data-a="close" title="Close (Esc)" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>';
+    input = root.querySelector('input');
+    count = root.querySelector('.count');
+    root.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('button') && e.target.closest('button').dataset.a;
+      if (a === 'next') next(); else if (a === 'prev') prev(); else if (a === 'close') close();
+    });
+    (document.body || document.documentElement).appendChild(host);
+  }
+  function fromBar(e) { return host && e.composedPath && e.composedPath().indexOf(host) >= 0; }
+  // Registered before the page's own listeners, so the page never sees keys typed into the find bar
+  ['keydown', 'keypress', 'keyup', 'input', 'beforeinput', 'paste', 'copy', 'cut'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      if (!fromBar(e)) return;
+      if (type === 'keydown') {
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+        else if (e.key === 'Enter') { e.preventDefault(); if (e.shiftKey) prev(); else next(); }
+      } else if (type === 'input') {
+        clearTimeout(timer); timer = setTimeout(search, 120);
+      }
+      e.stopImmediatePropagation();
+    }, true);
+  });
+  function visible(el) {
+    if (!el) return false;
+    if (el.checkVisibility) return el.checkVisibility();
+    return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  }
+  function collect(q) {
+    var found = [], needle = q.toLowerCase();
+    var walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        var p = n.parentElement;
+        if (!p || p.closest('script,style,noscript,[data-hub-overlay]')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var n, seen = new Map();
+    while ((n = walker.nextNode()) && found.length < 1000) {
+      var text = n.data.toLowerCase(), i = text.indexOf(needle);
+      if (i < 0) continue;
+      var p = n.parentElement;
+      if (!seen.has(p)) seen.set(p, visible(p));
+      if (!seen.get(p)) continue;
+      while (i >= 0 && found.length < 1000) {
+        var r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + needle.length);
+        found.push(r);
+        i = text.indexOf(needle, i + needle.length);
+      }
+    }
+    return found;
+  }
+  function paint() {
+    if (hasHighlights) {
+      highlights();
+      hlAll.clear(); hlCurrent.clear();
+      matches.forEach(function (r, i) { if (i !== current) hlAll.add(r); });
+      if (matches[current]) hlCurrent.add(matches[current]);
+    }
+    var q = input.value;
+    count.classList.toggle('none', !!q && matches.length === 0);
+    count.textContent = !q ? '' : matches.length === 0 ? 'No matches' : (current + 1) + ' of ' + matches.length + (matches.length >= 1000 ? '+' : '');
+    var r = matches[current];
+    if (r) {
+      var el = r.startContainer.parentElement;
+      var box = r.getBoundingClientRect();
+      if (el && (box.top < 60 || box.bottom > innerHeight - 20)) el.scrollIntoView({ block: 'center' });
+      if (!hasHighlights) { var sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+    }
+  }
+  function search() {
+    var q = input.value;
+    matches = q ? collect(q) : [];
+    current = matches.length ? 0 : -1;
+    // start from the first match below the top of the window, as a browser does
+    for (var i = 0; i < matches.length; i++) { if (matches[i].getBoundingClientRect().top >= 0) { current = i; break; } }
+    paint();
+  }
+  function stale() { return matches.some(function (r) { return !r.startContainer.isConnected; }); }
+  function move(d) {
+    if (!host || !input.value) return open();
+    if (!matches.length || stale()) { search(); if (d < 0 && matches.length) { current = (current - 1 + matches.length) % matches.length; paint(); } return; }
+    current = (current + d + matches.length) % matches.length;
+    paint();
+  }
+  function next() { move(1); }
+  function prev() { move(-1); }
+  function open() {
+    addPageStyle();
+    if (!host || !host.isConnected) build();
+    host.style.display = '';
+    input.focus(); input.select();
+    if (input.value) search();
+  }
+  function close() {
+    if (!host) return;
+    host.style.display = 'none';
+    matches = []; current = -1;
+    if (hlAll) { hlAll.clear(); hlCurrent.clear(); }
+  }
+  window.__hubFind = { open: open, next: next, prev: prev, close: close };
 })();"#
 }
 
@@ -329,10 +508,19 @@ mod tests {
     #[test]
     fn shortcut_script_reports_the_expected_kinds() {
         let js = shortcuts_js();
-        for kind in ["'select'", "'reload'", "'hide'"] {
+        for kind in ["'select'", "'reload'", "'hide'", "'step'", "'zoom'"] {
             assert!(js.contains(kind), "{kind}");
         }
         assert!(js.contains("e.ctrlKey") && js.contains("invoke('shortcut'"));
+    }
+
+    #[test]
+    fn the_find_bar_offers_what_the_menu_calls_and_keeps_its_keys_from_the_page() {
+        let js = find_bar_js();
+        assert!(js.contains("window.__hubFind = { open: open, next: next, prev: prev, close: close }"));
+        assert!(js.contains("stopImmediatePropagation") && js.contains("data-hub-overlay"));
+        // the dark-mode filter flips Huburt's overlays back, like images, so the bar isn't inverted in Gmail
+        assert!(dark_filter_js(None).contains("html [data-hub-overlay]"));
     }
 
     #[test]

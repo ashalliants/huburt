@@ -103,6 +103,47 @@ pub fn post_banner(_hub: &Arc<Hub>, svc: &Service, item: &NotificationItem) { cr
 
 pub fn post_greeting(_hub: &Arc<Hub>, title: &str, body: &str) { crate::notify_greeting(title, body); }
 
+// MARK: files and the clipboard
+
+/// Puts `text` on the clipboard. Blocking; call it off the main thread.
+pub fn copy_text(text: &str) -> bool {
+    match arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())) {
+        Ok(()) => true,
+        Err(e) => { crate::log(&format!("clipboard: {e}")); false }
+    }
+}
+
+/// Shows a file selected in Finder / Explorer.
+pub fn reveal_file(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer wants "/select," and the path as one argument
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        let _ = std::process::Command::new("explorer.exe").raw_arg(arg).spawn();
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+}
+
+/// Opens a folder in Finder / Explorer.
+pub fn open_folder(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+/// Asks for a folder. Blocks until it is chosen or cancelled, so call it off the main thread.
+pub fn pick_folder(title: &str, start: &Path) -> Option<PathBuf> {
+    pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).set_directory(start).pick_folder()).map(|h| h.path().to_path_buf())
+}
+
 // MARK: start at login
 
 #[cfg(any(target_os = "macos", test))]

@@ -1,6 +1,6 @@
 //! Native menus: the menu bar icon's right-click menu, the service buttons' right-click menu, and the app menu.
 //! Every item id is dispatched by `handle` (prefix says which kind of item it is).
-use crate::{hub::Hub, native, services, webviews};
+use crate::{diagnostics, downloads, hub::Hub, native, page_tools, services, webviews};
 use std::sync::Arc;
 use tauri::{
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
@@ -46,6 +46,18 @@ pub fn tray_menu(hub: &Arc<Hub>) -> tauri::Result<Menu<tauri::Wry>> {
     }
     items.push(Box::new(sep(app)?));
     items.push(Box::new(CheckMenuItem::with_id(app, "tray:login", "Start Huburt at Login", true, login, None::<&str>)?));
+    {
+        let place = MenuItem::with_id(app, "tray:dl:none", format!("Saving to “{}”", downloads::folder_name(hub)), false, None::<&str>)?;
+        let choose = MenuItem::with_id(app, "tray:dl:choose", "Choose Folder…", true, None::<&str>)?;
+        let open = MenuItem::with_id(app, "tray:dl:open", "Open Downloads Folder", true, None::<&str>)?;
+        items.push(Box::new(Submenu::with_items(app, "Downloads", true, &[&place, &choose, &open])?));
+    }
+    {
+        let copy = MenuItem::with_id(app, "tray:help:diag", "Copy Diagnostics", true, None::<&str>)?;
+        let logs = MenuItem::with_id(app, "tray:help:logs", "Open Log Folder", true, None::<&str>)?;
+        let report = MenuItem::with_id(app, "tray:help:report", "Report a Problem…", true, None::<&str>)?;
+        items.push(Box::new(Submenu::with_items(app, "Help", true, &[&copy, &logs, &report])?));
+    }
     items.push(Box::new(sep(app)?));
     items.push(Box::new(MenuItem::with_id(app, "tray:quit", "Quit Huburt", true, None::<&str>)?));
     let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items.iter().map(|b| b.as_ref()).collect();
@@ -61,6 +73,7 @@ pub fn show_service_menu(hub: &Arc<Hub>, id: &str, x: f64, y: f64) {
         let s = &c.svcs[def.id];
         (s.enabled, s.loaded, c.is_muted(def.id), c.settings.gmail_source.clone(), c.settings.slack_online_mode.clone())
     };
+    let zoom = page_tools::zoom_of(hub, def.id);
     let build = || -> tauri::Result<Menu<tauri::Wry>> {
         let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = vec![];
         if enabled {
@@ -69,6 +82,17 @@ pub fn show_service_menu(hub: &Arc<Hub>, id: &str, x: f64, y: f64) {
             if loaded {
                 items.push(Box::new(MenuItem::with_id(app, format!("svc:home:{id}"), format!("Back to {} Home", def.name), true, None::<&str>)?));
             }
+            items.push(Box::new(MenuItem::with_id(app, format!("svc:browser:{id}"), "Open in Browser", true, None::<&str>)?));
+            if def.id != "whatsapp" {   // WhatsApp's address never says which chat is open
+                items.push(Box::new(MenuItem::with_id(app, format!("svc:copylink:{id}"), "Copy Link", true, None::<&str>)?));
+            }
+            {
+                let zin = MenuItem::with_id(app, format!("svc:zoomin:{id}"), "Zoom In", true, None::<&str>)?;
+                let zout = MenuItem::with_id(app, format!("svc:zoomout:{id}"), "Zoom Out", true, None::<&str>)?;
+                let reset = MenuItem::with_id(app, format!("svc:zoomreset:{id}"), "Actual Size (100%)", (zoom - 1.0).abs() > 0.001, None::<&str>)?;
+                items.push(Box::new(Submenu::with_items(app, format!("Zoom ({})", page_tools::zoom_label(zoom)), true, &[&zin, &zout, &reset])?));
+            }
+            items.push(Box::new(sep(app)?));
             if muted {
                 items.push(Box::new(MenuItem::with_id(app, format!("svc:unmute:{id}"), "Unmute Notifications", true, None::<&str>)?));
             } else {
@@ -118,15 +142,26 @@ pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     for (i, s) in services::SERVICES.iter().enumerate() {
         svc_items.push(MenuItem::with_id(app, format!("app:select:{i}"), s.name, true, Some(format!("CmdOrCtrl+{}", i + 1)))?);
     }
+    let next = MenuItem::with_id(app, "app:step:next", "Next Service", true, Some("Ctrl+Tab"))?;
+    let prev = MenuItem::with_id(app, "app:step:prev", "Previous Service", true, Some("Ctrl+Shift+Tab"))?;
+    let back = MenuItem::with_id(app, "app:history:back", "Back", true, Some("CmdOrCtrl+["))?;
+    let forward = MenuItem::with_id(app, "app:history:forward", "Forward", true, Some("CmdOrCtrl+]"))?;
     let reload = MenuItem::with_id(app, "app:reload", "Reload", true, Some("CmdOrCtrl+R"))?;
     let close = MenuItem::with_id(app, "app:hide", "Close Window", true, Some("CmdOrCtrl+W"))?;
     let mut refs: Vec<&dyn IsMenuItem<tauri::Wry>> = svc_items.iter().map(|m| m as &dyn IsMenuItem<tauri::Wry>).collect();
-    let sp = sep(app)?;
-    refs.push(&sp);
-    refs.push(&reload);
-    refs.push(&close);
-    let view = Submenu::with_items(app, "Services", true, &refs)?;
-    Menu::with_items(app, &[&hub_menu, &edit, &view])
+    let (sp1, sp2, sp3) = (sep(app)?, sep(app)?, sep(app)?);
+    refs.extend([&sp1 as &dyn IsMenuItem<tauri::Wry>, &next, &prev, &sp2, &back, &forward, &sp3, &reload, &close]);
+    let services_menu = Submenu::with_items(app, "Services", true, &refs)?;
+    let view = Submenu::with_items(app, "View", true, &[
+        &MenuItem::with_id(app, "app:zoom:in", "Zoom In", true, Some("CmdOrCtrl+="))?,
+        &MenuItem::with_id(app, "app:zoom:out", "Zoom Out", true, Some("CmdOrCtrl+-"))?,
+        &MenuItem::with_id(app, "app:zoom:reset", "Actual Size", true, Some("CmdOrCtrl+0"))?,
+        &sep(app)?,
+        &MenuItem::with_id(app, "app:find:open", "Find…", true, Some("CmdOrCtrl+F"))?,
+        &MenuItem::with_id(app, "app:find:next", "Find Next", true, Some("CmdOrCtrl+G"))?,
+        &MenuItem::with_id(app, "app:find:prev", "Find Previous", true, Some("CmdOrCtrl+Shift+G"))?,
+    ])?;
+    Menu::with_items(app, &[&hub_menu, &edit, &view, &services_menu])
 }
 
 /// Every menu click lands here.
@@ -142,10 +177,24 @@ pub fn handle(hub: &Arc<Hub>, e: &MenuEvent) {
         ["tray", "resume"] => hub.pause(None),
         ["tray", "login"] => native::set_login_item(!native::login_item_enabled()),
         ["tray", "quit"] => hub.app.exit(0),
-        ["app", "hide"] => webviews::hide_window(hub),
+        ["tray", "dl", "choose"] => downloads::choose_folder(hub),
+        ["tray", "dl", "open"] => native::open_folder(&downloads::folder(hub)),
+        ["tray", "help", "diag"] => diagnostics::copy(hub),
+        ["tray", "help", "logs"] => { if let Some(dir) = native::log_path().parent() { native::open_folder(dir); } }
+        ["tray", "help", "report"] => native::open_url(diagnostics::ISSUES_URL),
+        ["app", "step", d] => page_tools::step_service(hub, if *d == "prev" { -1 } else { 1 }),
+        ["app", "history", d] => page_tools::history(hub, *d == "back"),
+        ["app", "zoom", d] => page_tools::zoom(hub, match *d { "in" => 1, "out" => -1, _ => 0 }),
+        ["app", "find", kind] => page_tools::find(hub, kind),
+        ["app", "hide"] => { webviews::hide_window(hub); webviews::first_close_hint(hub); }
         ["app", "select", i] => { if let Ok(i) = i.parse() { hub.select_index(i); } }
         ["app", "reload"] => { let sel = hub.core.lock().unwrap().selected.clone(); hub.reload(&sel); }
         ["svc", "reload", sid] => hub.reload(sid),
+        ["svc", "browser", sid] => page_tools::open_in_browser(hub, sid),
+        ["svc", "copylink", sid] => page_tools::copy_link(hub, sid),
+        ["svc", "zoomin", sid] => page_tools::zoom_service(hub, sid, 1),
+        ["svc", "zoomout", sid] => page_tools::zoom_service(hub, sid, -1),
+        ["svc", "zoomreset", sid] => page_tools::zoom_service(hub, sid, 0),
         ["svc", "home", sid] => { if let Some(d) = services::service(sid) { hub.navigate(sid, d.url); } }
         ["svc", "mute1h", sid] => hub.mute(sid, Some(now_unix() + 3600.0)),
         ["svc", "muteam", sid] => hub.mute(sid, Some(tomorrow_morning())),

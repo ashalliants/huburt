@@ -1,14 +1,11 @@
 //! The window and its web views: one local UI web view (sidebar + covers) and one child web view per loaded service.
 use crate::{
     hub::Hub,
-    native,
+    native, window_place,
     services::{self, SIGN_IN_HOSTS},
     types::Cookie,
 };
-use std::{
-    path::PathBuf,
-    sync::{atomic::Ordering, Arc},
-};
+use std::sync::{atomic::Ordering, Arc};
 use tauri::{
     webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder},
     window::WindowBuilder,
@@ -19,6 +16,10 @@ pub const SIDEBAR_W: f64 = 80.0;
 const OFFSCREEN_X: f64 = -20000.0;
 
 fn label(id: &str) -> String { format!("svc-{id}") }
+
+/// `HUB_TEST_STORES=1`: the pages use separate, empty logins, so a test copy run next to the Huburt you use never touches its
+/// sessions.
+fn test_stores() -> bool { std::env::var("HUB_TEST_STORES").is_ok() }
 
 pub fn ensure_window(hub: &Arc<Hub>) -> tauri::Window {
     if let Some(w) = hub.app.get_window("main") {
@@ -31,9 +32,13 @@ pub fn ensure_window(hub: &Arc<Hub>) -> tauri::Window {
         .center()
         .build()
         .expect("window");
+    let place = hub.core.lock().unwrap().settings.window;
+    window_place::restore(&win, place);
     let h = hub.clone();
+    let w = win.clone();
     win.on_window_event(move |e| match e {
-        WindowEvent::Resized(_) => layout(&h),
+        WindowEvent::Resized(_) => { layout(&h); window_place::remember(&h, &w); }
+        WindowEvent::Moved(_) => window_place::remember(&h, &w),
         WindowEvent::Focused(f) => {
             h.core.lock().unwrap().window_focused = *f;
         }
@@ -41,6 +46,7 @@ pub fn ensure_window(hub: &Arc<Hub>) -> tauri::Window {
             // The red cross hides the window; only Quit really quits
             api.prevent_close();
             hide_window(&h);
+            first_close_hint(&h);
         }
         _ => {}
     });
@@ -65,12 +71,36 @@ fn show_window_now(hub: &Arc<Hub>, pick_urgent: bool) {
     }
     native::set_dock_icon_visible(&hub.app, true);
     let win = ensure_window(hub);
+    crate::badge::apply(hub);   // the Dock icon was hidden with the window, and its badge with it
     let _ = win.show();
     let _ = win.unminimize();   // a minimised window (Windows taskbar) must be restored, not just shown
     let _ = win.set_focus();
     ensure_ui(hub, &win);
     hub.set_window_visible(true);
     layout(hub);
+}
+
+/// The first time the window is closed, say where Huburt went: someone new to it would otherwise think it quit, or wonder
+/// why it's still in the menu bar / tray.
+pub fn first_close_hint(hub: &Arc<Hub>) {
+    let first = {
+        let mut c = hub.core.lock().unwrap();
+        let first = !c.settings.close_hint_shown;
+        c.settings.close_hint_shown = true;
+        first
+    };
+    if !first { return; }
+    // Off the calling thread (often the main thread): writing the file and posting the banner needn't hold it up
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        hub.save_settings();
+        let body = if cfg!(target_os = "macos") {
+            "It keeps checking for messages from the menu bar. Click its icon there to open it again, or choose Quit Huburt to stop it."
+        } else {
+            "It keeps checking for messages from the notification area, next to the clock. Click its icon to open it again, or right-click it and choose Quit Huburt."
+        };
+        crate::notify_info("Huburt is still running", body);
+    });
 }
 
 pub fn hide_window(hub: &Arc<Hub>) { on_ui(hub, "hide window", hide_window_now); }
@@ -212,12 +242,12 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
     // Each service keeps its own login, separate from the others
     #[cfg(target_os = "macos")]
     {
-        b = b.data_store_identifier(def.store);
+        b = b.data_store_identifier(if test_stores() { services::test_store(def.store) } else { def.store });
     }
     #[cfg(not(target_os = "macos"))]
     {
         if let Ok(dir) = hub.app.path().app_data_dir() {
-            b = b.data_directory(dir.join("stores").join(def.id));
+            b = b.data_directory(dir.join(if test_stores() { "stores-test" } else { "stores" }).join(def.id));
         }
     }
     if let Some(ua) = (def.user_agent)() {
@@ -232,6 +262,12 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
     #[cfg(not(target_os = "macos"))]
     {
         b = b.initialization_script(services::shortcuts_js());
+    }
+    // Windows has these built in (WebView2's own find bar, and the mouse's back and forward buttons)
+    #[cfg(target_os = "macos")]
+    {
+        b = b.initialization_script(services::find_bar_js());
+        b = b.initialization_script(services::mouse_history_js());
     }
     if def.darken_with_filter {
         b = b.initialization_script(services::dark_filter_js(def.native_dark_class));
@@ -255,15 +291,22 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
         if internal { h.navigate(id, url.as_str()); } else { crate::native::open_url(url.as_str()); }
         NewWindowResponse::Deny
     });
-    b = b.on_download(|_wv, event| {
-        // Downloads go to ~/Downloads
-        if let DownloadEvent::Requested { destination, .. } = event {
-            let name = destination.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
-            *destination = unique_download_path(&name);
+    let (h, in_flight) = (hub.clone(), crate::downloads::InFlight::default());
+    b = b.on_download(move |_wv, event| {
+        // Downloads go to the Downloads folder (or the one chosen in the menu), and say when they're done
+        match event {
+            DownloadEvent::Requested { url, destination } => in_flight.requested(&h, url.as_str(), destination),
+            DownloadEvent::Finished { url, path, success } => in_flight.finished(url.as_str(), path, success),
+            _ => {}
         }
         true
     });
-    let _ = win.add_child(b, LogicalPosition::new(OFFSCREEN_X, 0.0), LogicalSize::new(800.0, 700.0));
+    let zoom = crate::page_tools::zoom_of(hub, id);
+    if let Ok(wv) = win.add_child(b, LogicalPosition::new(OFFSCREEN_X, 0.0), LogicalSize::new(800.0, 700.0)) {
+        if (zoom - 1.0).abs() > 0.001 {
+            let _ = wv.set_zoom(zoom);
+        }
+    }
     native::patch_key_handling();   // needs Tauri's web view classes, which exist once the first page has been created
     // Creating the page can't be done while holding the core lock (it waits for the main thread), so a sign-out or turning the
     // service off can still slip in during it. Ask again now: if the page is no longer wanted, close it straight away, so such a
@@ -275,19 +318,6 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
         hub.emit_state();
         layout(hub);
     }
-}
-
-fn unique_download_path(name: &str) -> PathBuf {
-    let dir = native::downloads_dir();
-    let p = std::path::Path::new(name);
-    let (stem, ext) = (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|e| e.to_string_lossy().to_string()));
-    let mut dest = dir.join(name);
-    let mut n = 1;
-    while dest.exists() {
-        dest = dir.join(match &ext { Some(e) => format!("{stem} {n}.{e}"), None => format!("{stem} {n}") });
-        n += 1;
-    }
-    dest
 }
 
 /// Closes a service's page. Unless `force`, the close is skipped if the service has been wanted loaded again since the decision
@@ -310,6 +340,36 @@ pub fn eval(hub: &Arc<Hub>, id: &str, js: &str) {
         if let Some(wv) = h.app.get_webview(&label(&id)) {
             let _ = wv.eval(&js);
         }
+    });
+}
+
+/// Gives a service's page the keyboard, then runs `js` in it (the find bar needs both: the page's own focus is no use while
+/// the sidebar has the keyboard).
+pub fn focus_and_eval(hub: &Arc<Hub>, id: &str, js: &str) {
+    let (id, js) = (id.to_string(), js.to_string());
+    on_ui(hub, "focus page", move |h| {
+        if let Some(wv) = h.app.get_webview(&label(&id)) {
+            let _ = wv.set_focus();
+            let _ = wv.eval(&js);
+        }
+    });
+}
+
+pub fn set_zoom(hub: &Arc<Hub>, id: &str, zoom: f64) {
+    let id = id.to_string();
+    on_ui(hub, "zoom", move |h| {
+        if let Some(wv) = h.app.get_webview(&label(&id)) {
+            let _ = wv.set_zoom(zoom);
+        }
+    });
+}
+
+/// Calls `f` with the address the service's page is showing (None if it isn't loaded). `f` runs on the UI thread.
+pub fn with_page_url(hub: &Arc<Hub>, id: &str, f: impl FnOnce(Option<String>) + Send + 'static) {
+    let id = id.to_string();
+    on_ui(hub, "page address", move |h| {
+        let url = h.app.get_webview(&label(&id)).and_then(|wv| wv.url().ok()).map(|u| u.to_string());
+        f(url);
     });
 }
 

@@ -65,8 +65,11 @@ pub fn init(hub: &Arc<Hub>) -> tauri::Result<()> {
         .tooltip("Huburt")
         .show_menu_on_left_click(false)
         .on_tray_icon_event(move |_t, e| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                webviews::toggle_window(&h);
+            match e {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => webviews::toggle_window(&h),
+                // Middle-click: "I've seen it", the same as Hide Red Dot Until Something New
+                TrayIconEvent::Click { button: MouseButton::Middle, button_state: MouseButtonState::Up, .. } => h.dismiss_tray_badge(),
+                _ => {}
             }
         })
         .build(&hub.app)?;

@@ -1,12 +1,16 @@
 //! Huburt: Slack, Gmail and WhatsApp in one window, with a tiny memory footprint (Tauri port of the Swift app).
 //! This is the real app, built as `libhuburt_core.dylib` and loaded by the tiny launcher in `main.rs`.
 
+mod badge;
 mod banner;
+mod diagnostics;
+mod downloads;
 mod gmail;
 mod http;
 mod hub;
 mod menus;
 mod native;
+mod page_tools;
 mod poller_actor;
 mod pollers;
 mod services;
@@ -16,6 +20,7 @@ mod tray;
 mod types;
 mod ui_thread;
 mod webviews;
+mod window_place;
 
 use hub::Hub;
 use std::{io::Write, sync::Arc, time::Duration};
@@ -55,13 +60,22 @@ pub fn notify_greeting(title: &str, body: &str) {
     });
 }
 
+/// A plain banner from Huburt itself (no buttons; clicking it opens the window).
+pub fn notify_info(title: &str, body: &str) { notify_with(title, body, [("open".to_string(), "1".to_string())].into()); }
+
+/// A plain banner from Huburt itself; `info` says what clicking it does (see `banner_event`).
+pub fn notify_with(title: &str, body: &str, info: std::collections::HashMap<String, String>) {
+    banner::post(banner::Banner { title: title.into(), body: body.into(), user_info: info, ..Default::default() });
+}
+
 /// A banner was clicked, or one of its buttons pressed.
 fn banner_event(hub: &Arc<Hub>, e: banner::Event) {
     match e {
         banner::Event::Action { action, info, text } => hub.handle_action(action, info, text),
         banner::Event::Open { info } => {
             // greeting: open on whatever needs you most; otherwise on the service the banner was about
-            if info.contains_key("greeting") { webviews::show_window(hub, true); }
+            if info.contains_key("greeting") || info.contains_key("open") { webviews::show_window(hub, true); }
+            if let Some(path) = info.get("reveal") { native::reveal_file(std::path::Path::new(path)); }
             if let Some(id) = info.get("service") {
                 hub.select(id);
                 webviews::show_window(hub, false);
@@ -88,6 +102,9 @@ fn show_menu(hub: H, id: String, x: f64, y: f64) { menus::show_service_menu(&hub
 fn reload(hub: H, id: String) { hub.reload(&id); }
 #[tauri::command]
 fn set_enabled(hub: H, id: String, enabled: bool) { hub.set_enabled(&id, enabled); }
+/// Huburt's own page reports the network going and coming back (navigator.onLine).
+#[tauri::command]
+fn network(hub: H, online: bool) { hub.with(|c, a| c.set_offline(!online, std::time::Instant::now(), a)); }
 
 // MARK: commands the service pages call (allowed for remote origins in capabilities/remote.json)
 
@@ -103,13 +120,16 @@ fn page_probe(hub: H, service: String, kind: String, value: serde_json::Value) {
 fn open_external(url: String) { native::open_url(&url); }
 
 /// Keyboard shortcuts on platforms where there's no app menu to own them (Windows): the pages report them here.
-/// kind: "select" (n = 1-based position in the sidebar), "reload" (the selected service) or "hide" (to the tray).
+/// kind: "select" (n = 1-based position in the sidebar), "step" (n = +1 next service, -1 previous), "zoom" (n = +1 in, -1 out,
+/// 0 back to 100%), "reload" (the selected service) or "hide" (to the tray).
 #[tauri::command]
-fn shortcut(hub: H, kind: String, n: Option<usize>) {
+fn shortcut(hub: H, kind: String, n: Option<i64>) {
     match kind.as_str() {
-        "select" => { if let Some(n) = n.filter(|n| *n >= 1) { hub.select_index(n - 1); } }
+        "select" => { if let Some(n) = n.filter(|n| (1..=99).contains(n)) { hub.select_index(n as usize - 1); } }
+        "step" => page_tools::step_service(&hub, n.unwrap_or(1).signum() as i32),
+        "zoom" => page_tools::zoom(&hub, n.unwrap_or(0).signum() as i32),
         "reload" => { let sel = hub.core.lock().unwrap().selected.clone(); hub.reload(&sel); }
-        "hide" => webviews::hide_window(&hub),
+        "hide" => { webviews::hide_window(&hub); webviews::first_close_hint(&hub); }
         _ => {}
     }
 }
@@ -131,7 +151,7 @@ pub fn run() {
             if let Some(hub) = app.try_state::<Arc<Hub>>() { webviews::show_window(&hub, true); }
         }))
         .invoke_handler(tauri::generate_handler![
-            get_state, select, reorder, show_menu, reload, set_enabled, page_notify, page_probe, open_external, shortcut
+            get_state, select, reorder, show_menu, reload, set_enabled, page_notify, page_probe, open_external, shortcut, network
         ])
         .on_menu_event(|app, e| {
             if let Some(hub) = app.try_state::<Arc<Hub>>() { menus::handle(&hub, &e); }
