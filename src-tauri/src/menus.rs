@@ -29,6 +29,10 @@ pub fn tray_menu(hub: &Arc<Hub>) -> tauri::Result<Menu<tauri::Wry>> {
         (lines, c.tray_count() > 0, c.is_paused(), native::login_item_enabled())
     };
     let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = vec![];
+    if let Some(v) = crate::updates::ready_version() {
+        items.push(Box::new(MenuItem::with_id(app, "tray:update", format!("Restart to Update (Huburt {v})"), true, None::<&str>)?));
+        items.push(Box::new(sep(app)?));
+    }
     // Quick switch: jump straight to a service, with what's waiting in it
     for (id, text) in lines { items.push(Box::new(MenuItem::with_id(app, format!("tray:open:{id}"), text, true, None::<&str>)?)); }
     items.push(Box::new(MenuItem::with_id(app, "tray:open", "Open Huburt", true, None::<&str>)?));
@@ -176,7 +180,8 @@ pub fn handle(hub: &Arc<Hub>, e: &MenuEvent) {
         ["tray", "pauseam"] => hub.pause(Some(tomorrow_morning())),
         ["tray", "resume"] => hub.pause(None),
         ["tray", "login"] => native::set_login_item(!native::login_item_enabled()),
-        ["tray", "quit"] => hub.app.exit(0),
+        ["tray", "quit"] => crate::updates::quit(hub),
+        ["tray", "update"] => crate::updates::restart_now(hub),
         ["tray", "dl", "choose"] => downloads::choose_folder(hub),
         ["tray", "dl", "open"] => native::open_folder(&downloads::folder(hub)),
         ["tray", "help", "diag"] => diagnostics::copy(hub),

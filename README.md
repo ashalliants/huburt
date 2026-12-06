@@ -42,6 +42,7 @@ people who only need these three services and are tired of apps that eat gigabyt
 | **Offline** | Says plainly when you're offline, and reloads by itself the moment you're back. |
 | **Safe links** | Links in messages open in your default browser. Sign-in pages (Google, Microsoft, Okta, GitHub...) stay inside the app, but only while you're signing in. |
 | **Keyboard** | Cmd/Ctrl + 1 to 3 switch service, Ctrl + Tab / Ctrl + Shift + Tab go to the next / previous one, Cmd/Ctrl + R reloads, Cmd/Ctrl + W hides to the tray, Cmd/Ctrl + plus / minus / 0 zoom, Cmd/Ctrl + F finds. Back and forward: Cmd + [ / ] on a Mac, Alt + ← / → on Windows, or the mouse's side buttons. |
+| **Updates** | New versions download by themselves; choose **Restart to update** in the sidebar when it suits you. |
 | **Help** | The menu bar / tray icon's Help menu copies a diagnostics report (counts and status only) to paste into a bug report. |
 
 ## Install

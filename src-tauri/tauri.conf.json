@@ -29,5 +29,17 @@
         "installMode": "currentUser"
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE3QzI5MUNFRkQ1MkQzN0IKUldSNzAxTDl6cEhDRjYrYXJBako5ZGdVMVNaYWFHL1JZU0ZPandsTlpTYUsxV2hvaTlvWVpoNEMK",
+      "endpoints": [
+        "https://github.com/ashalliants/huburt/releases/download/update-feed/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

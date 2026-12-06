@@ -6,6 +6,21 @@ name: Release
 # Least privilege: the jobs that run build code (npx, cargo build scripts, dependencies) only get a read-only token, and no
 # job that builds also holds the token that can write to the release. Only `release` and `publish`, which run no build code,
 # can write.
+#
+# Updates: the build jobs sign the update files with TAURI_SIGNING_PRIVATE_KEY (a repository secret; its public half is in
+# tauri.conf.json), and `publish` writes latest.json, which installed copies read from the `update-feed` release.
+#
+# Secrets are only in the steps that use them: tools are installed (pinned) in steps without any, and the updater key is
+# only in the steps that sign the finished update files.
+#
+# Code signing switches itself on once ALL of a platform's secrets exist. None: an unsigned build, with a warning. Only some:
+# the run fails and names the missing ones (scripts/check-secrets.sh).
+# - macOS: APPLE_CERTIFICATE (base64 .p12 of a "Developer ID Application" certificate), APPLE_CERTIFICATE_PASSWORD,
+#   APPLE_SIGNING_IDENTITY ("Developer ID Application: Name (TEAMID)"), and for notarising APPLE_ID,
+#   APPLE_APP_PASSWORD (an app-specific password) and APPLE_TEAM_ID.
+# - Windows (Azure Trusted Signing): AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT
+#   (e.g. https://weu.codesigning.azure.net), AZURE_SIGNING_ACCOUNT and AZURE_SIGNING_PROFILE.
+# See docs/RELEASING.md for how to get them.
 on:
   push:
     tags: ["v*"]
@@ -58,13 +73,68 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      # Tools are downloaded in steps that hold no secrets, at pinned versions (the CLI matches the tauri crate)
+      - name: Install the Tauri CLI
+        shell: bash
+        run: npm install -g @tauri-apps/cli@2.12.6
+      - name: Check the signing secrets
+        id: secrets
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: >-
+          ./scripts/check-secrets.sh Windows TAURI_SIGNING_PRIVATE_KEY --
+          AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE
+      - name: Install the signing tool
+        if: steps.secrets.outputs.signed == 'true'
+        shell: bash
+        run: cargo install artifact-signing-cli --version 0.12.0 --locked
+      - name: Signing settings
+        id: config
+        shell: bash
+        env:
+          SIGNED: ${{ steps.secrets.outputs.signed }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          # Extra build settings go in a file (a step output can't carry values built from secrets)
+          config="$RUNNER_TEMP/build-config.json"
+          echo "config=$config" >> "$GITHUB_OUTPUT"
+          if [ "$SIGNED" = "true" ]; then
+            cmd="artifact-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Huburt %1"
+            jq -n --arg cmd "$cmd" '{bundle: {windows: {signCommand: $cmd}}}' > "$config"
+          else
+            echo '{}' > "$config"
+          fi
       - name: Build installers
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
+        shell: bash
+        env:
+          # Only what the signing command needs while the installers are built and signed (not the updater key)
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: tauri build --bundles nsis,msi --config "${{ steps.config.outputs.config }}"
+      - name: Sign the update
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          # The setup .exe is also the update installed copies download. The signature is bound to this version
+          # (requireSignedVersion in tauri.conf.json).
+          tauri signer sign --app-version "${TAG#v}" src-tauri/target/release/bundle/nsis/*-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
             src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
 
@@ -83,22 +153,83 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@2.12.6
+      - name: Check the signing secrets
+        id: secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: >-
+          ./scripts/check-secrets.sh macOS TAURI_SIGNING_PRIVATE_KEY --
+          APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID
+      - name: Set up code signing
+        if: steps.secrets.outputs.signed == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # The certificate and the notarising login go into a temporary keychain, so the build step holds neither
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -base64 24)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          xcrun notarytool store-credentials huburt --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --keychain "$keychain"
+          {
+            echo "SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            echo "NOTARY_PROFILE=huburt"
+            echo "NOTARY_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
       - name: Build and package
         run: ./scripts/package-macos.sh
+      - name: Sign the update
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: tauri signer sign --app-version "${TAG#v}" dist/*.app.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.app.tar.gz
+            dist/*.app.tar.gz.sig
           if-no-files-found: error
 
   publish:
     name: Attach to the release
     needs: [windows, macos]
     runs-on: ubuntu-latest
+    # One release at a time writes the update feed, so two runs can't interleave
+    concurrency:
+      group: update-feed
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
-      # Runs no build code: it only moves the finished files and their checksums onto the release.
+      # Runs no build code: it only moves the finished files and their checksums onto the release, and writes the feed.
+      # Its helper scripts come from the default branch, never from the tag being released: this job can write to
+      # releases, so it only runs reviewed code (and rebuilding a tag older than the scripts still works).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
       - uses: actions/download-artifact@v4
         with:
           path: assets
@@ -114,3 +245,24 @@ jobs:
           (cd flat && sha256sum *) > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" flat/* SHA256SUMS.txt --clobber
+      - name: Publish the update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # latest.json tells installed copies what the newest version is, where to download it and its signature. It is
+          # kept on a fixed `update-feed` release (Huburt reads .../releases/download/update-feed/latest.json), because 0.x
+          # releases are pre-releases, which GitHub's "latest release" link skips.
+          ./scripts/update-feed.sh "$TAG" "$GITHUB_REPOSITORY" flat > latest.json
+          cat latest.json
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" latest.json --clobber
+          if ! gh release view update-feed --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create update-feed --repo "$GITHUB_REPOSITORY" --prerelease --title "Update feed" \
+              --notes "Not a release to download: installed copies of Huburt read latest.json here to find new versions."
+          fi
+          # Never move the feed backwards (rebuilding an old tag, or an older run finishing last)
+          if gh release view update-feed --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx latest.json; then
+            gh release download update-feed --repo "$GITHUB_REPOSITORY" --pattern latest.json --output current.json
+          fi
+          if ./scripts/feed-is-older.sh "$TAG" current.json; then
+            gh release upload update-feed --repo "$GITHUB_REPOSITORY" latest.json --clobber
+          fi

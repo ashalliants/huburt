@@ -32,6 +32,7 @@
   const BELL_OFF = svg('<path d="M6 17h12l-1.500-2v-5a4.500 4.500 0 0 0-9 0v5zM10 20h4M3.500 3.500l17 17"/>').replace('stroke-width="1.8"', 'stroke-width="2.600"');
   const WIFI_OFF = svg('<path d="M3 9a14 14 0 0 1 4-2.300M21 9a14 14 0 0 0-9-3.500M6.500 12.500a9 9 0 0 1 3-1.700M17.500 12.500a9 9 0 0 0-3.800-2M9.500 16a4.500 4.500 0 0 1 5 0M12 19.500h.01M3 3l18 18"/>');
   const POWER_BIG = svg('<path d="M12 3v8M6.800 6.800a7 7 0 1 0 10.400 0"/>');
+  const UPDATE = svg('<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500v8M8.500 12.500 12 16l3.500-3.500"/>');
   const KEY = svg('<circle cx="8" cy="15" r="3.500"/><path d="m10.500 12.500 8-8M15 8l2.500 2.500"/>');
 
   // ---- State ----
@@ -92,11 +93,25 @@
     return el;
   }
 
+  function updateButton(version) {
+    let el = document.getElementById('update');
+    if (!el) {
+      el = document.createElement('button');
+      el.id = 'update';
+      el.type = 'button';
+      el.innerHTML = `${UPDATE}<span>Restart to update</span>`;
+      el.addEventListener('click', () => invoke('restart_to_update'));
+    }
+    el.title = `Huburt ${version} is ready. Click to restart into it now (takes a few seconds), or it starts the next time Huburt does.`;
+    return el;
+  }
+
   function renderSidebar() {
     if (dragging) return;
     const frag = state.order.filter((id) => state.services[id]).map((id) =>
       renderTile(id, state.services[id], state.selected === id));
     if (state.offline) frag.push(offlineMark());
+    if (state.updateReady) frag.push(updateButton(state.updateReady));
     // Re-append in order (keeps existing nodes, so focus and hover survive)
     frag.forEach((el, i) => { if (sidebar.children[i] !== el) sidebar.insertBefore(el, sidebar.children[i] || null); });
     while (sidebar.children.length > frag.length) sidebar.lastChild.remove();
@@ -266,6 +281,7 @@
       case 'error': sl.error = "Can't reach Slack"; break;
       case 'off': sl.enabled = false; s.services.gmail.enabled = false; break;
       case 'signedout': sl.signedOut = true; sl.unread = 0; s.services.whatsapp.signedOut = true; break;
+      case 'update': s.updateReady = '0.2.0'; break;
       case 'offline': s.offline = true; sl.error = "You're offline"; break;
       case 'badges': sl.unread = 142; s.services.whatsapp.unread = 7; s.services.gmail.quiet = 1; s.services.gmail.muted = true; break;
     }

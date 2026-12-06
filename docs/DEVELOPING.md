@@ -23,7 +23,8 @@ cargo tauri build --bundles nsis # Windows: installer in src-tauri/target/releas
 CI (`.github/workflows/ci.yml`) lints, tests and builds on macOS and Windows for every pull request. Pushing a tag like
 `v0.1.1` (it must match the version in `tauri.conf.json`) runs `.github/workflows/release.yml`, which builds the Windows
 installers and the macOS zip, attaches them to a GitHub release together with SHA-256 checksums, and marks 0.x releases as
-pre-releases. The macOS zip is also built (and uploaded as an artifact) on every pull request.
+pre-releases. It also publishes the update installed copies download, and signs the apps once the signing secrets exist: see
+[Releasing](RELEASING.md). The macOS zip is also built (and uploaded as an artifact) on every pull request.
 
 ## How it works
 
@@ -92,6 +93,7 @@ report can never overwrite a newer one.
 | `menus.rs`, `tray.rs` | Menu bar / tray icon and menus (macOS app menu too). |
 | `page_tools.rs` | Zoom, find, back / forward, next / previous service, open in browser, copy link. |
 | `badge.rs`, `window_place.rs` | The unread count on the Dock / taskbar icon; remembering where the window was. |
+| `updates.rs` | Checking for, downloading and installing updates (see [Releasing](RELEASING.md)). |
 | `downloads.rs`, `diagnostics.rs` | Where downloads go and the banner when one finishes; the Copy Diagnostics report. |
 | `banner.rs`, `banner_win.rs` | Native notification banners with Reply / Mark as Read (UserNotifications on macOS, toasts on Windows). |
 | `native.rs` | Everything that differs per platform: file locations, opening links, start at login, Dock icon. |
@@ -112,8 +114,8 @@ signing with a stable certificate isn't enough: every ordinary rebuild changed t
 
 `build.sh` only replaces the library in Application Support, and leaves an installed `Huburt.app` alone while the launcher's hash
 is unchanged. `scripts/package-macos.sh` instead builds a self-contained, ad-hoc-signed copy for download (it never touches
-the development bundle). Signing for real, and notarising, would need an Apple Developer account: set `SIGN_IDENTITY` for
-the first part; `xcrun notarytool` isn't wired in yet.
+the development bundle). Signing for real, and notarising, need an Apple Developer account: `SIGN_IDENTITY` and the `NOTARY_*`
+variables (see the script, and [Releasing](RELEASING.md) for CI).
 Changing `main.rs`, `Info.plist` or the icon changes the hash and costs one "Always Allow", so don't edit the launcher
 casually. Sign with a stable local certificate ("Hub Local Signing" in `build.sh`; ad-hoc signing makes every build look
 new). Windows has no keychain approval to protect, so there it is one ordinary program.
@@ -129,6 +131,7 @@ new). Windows has no keychain approval to protect, so there it is one ordinary p
   `disable:gmail`, `enable:gmail`). `HUB_TEST_GREETING=1` sends the daily greeting after 8 seconds.
 - `HUB_DEBUG_COOKIES=1` logs how many cookies each page's store holds (never their values).
 - `HUB_LOG_FILE=<path>` writes the log somewhere else (to test a second copy without mixing its log with your own).
+- `HUB_NO_UPDATES=1` stops an installed copy checking for updates.
 - `HUB_TEST_STORES=1` gives the pages separate, empty logins, so a test copy never touches the sessions of the Huburt you use.
 - Any of `HUB_SETTINGS_DIR`, `HUB_LOG_FILE` or `HUB_TEST_STORES` makes a test copy, which runs beside your Huburt instead of
   handing over to it (normally a second launch just brings the running one to the front).
