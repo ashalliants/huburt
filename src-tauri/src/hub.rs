@@ -990,15 +990,18 @@ impl Hub {
                 if read_meetings { webviews::eval(self, id, crate::calendar::READ_JS); }
             }
             "events" if id == "calendar" => {
-                // only from the read this wake asked for (out of sight, after the page was ready)
-                let asked = self.with(|c, _| {
+                let meetings = crate::calendar::parse(&value);
+                self.with(|c, _| {
+                    // Only from the read this wake asked for (out of sight, after the page was ready). Checked and applied
+                    // under the core lock, which signing out and turning off also hold when they forget the meetings, so a
+                    // read can't land after them. (Each wake's page is closed when it ends, so an older read can't arrive.)
                     let visible = c.is_visible(id);
-                    c.svcs.get(id).is_some_and(|s| s.wake_session && s.ready_fired && !visible)
+                    let Some(s) = c.svcs.get_mut(id) else { return };
+                    if !(s.wake_session && s.ready_fired && !visible && s.enabled && !s.signed_out) { return; }
+                    crate::calendar::set(meetings);
+                    // done: let the wake end now (the next tick closes the page)
+                    s.wake_deadline = Some(Instant::now());
                 });
-                if !asked { return; }
-                crate::calendar::set(crate::calendar::parse(&value));
-                // done: let the wake end now (the next tick closes the page)
-                self.with(|c, _| { if let Some(s) = c.svcs.get_mut(id) { if s.wake_session { s.wake_deadline = Some(Instant::now()); } } });
             }
             "loggedout" | "loggedout_then_unload" => {
                 let then_unload = kind == "loggedout_then_unload";

@@ -28,10 +28,17 @@ pub struct Meeting {
 #[derive(Default)]
 struct State {
     meetings: Vec<Meeting>,
-    /// (start, title) of meetings already announced, so a refreshed list doesn't announce them again.
-    reminded: HashSet<(i64, String)>,
+    /// Meetings already announced, so a refreshed list doesn't announce them again.
+    reminded: HashSet<Key>,
 }
 
+/// What tells two meetings apart: start, title and call link (two meetings at the same time with the same title but
+/// different calls are both announced).
+type Key = (i64, String, Option<String>);
+
+fn key(m: &Meeting) -> Key { (m.start, m.title.clone(), m.join.clone()) }
+
+/// Lock order: the core lock (if needed) before this one, never the other way round.
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn now_secs() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
@@ -72,7 +79,7 @@ pub fn set(meetings: Vec<Meeting>) {
     let st = g.get_or_insert_with(State::default);
     // forget reminders for meetings long gone, so the set doesn't grow
     let cutoff = now_secs() - 24 * 3600;
-    st.reminded.retain(|(start, _)| *start > cutoff);
+    st.reminded.retain(|(start, _, _)| *start > cutoff);
     st.meetings = meetings;
 }
 
@@ -88,11 +95,11 @@ pub fn add_test_meeting(in_secs: i64) {
 }
 
 /// Meetings due a banner at `now`: starting within a minute, or started at most two minutes ago, and not announced yet.
-fn due(meetings: &[Meeting], reminded: &HashSet<(i64, String)>, now: i64) -> Vec<Meeting> {
+fn due(meetings: &[Meeting], reminded: &HashSet<Key>, now: i64) -> Vec<Meeting> {
     meetings
         .iter()
         .filter(|m| now >= m.start - AHEAD_SECS && now < m.start + LATE_SECS)
-        .filter(|m| !reminded.contains(&(m.start, m.title.clone())))
+        .filter(|m| !reminded.contains(&key(m)))
         .cloned()
         .collect()
 }
@@ -107,7 +114,7 @@ pub fn start(hub: &Arc<Hub>) {
             let mut g = STATE.lock().unwrap();
             let Some(st) = g.as_mut() else { continue };
             let list = due(&st.meetings, &st.reminded, now);
-            for m in &list { st.reminded.insert((m.start, m.title.clone())); }
+            for m in &list { st.reminded.insert(key(m)); }
             list
         };
         if to_show.is_empty() { continue; }
@@ -272,7 +279,10 @@ mod tests {
         assert_eq!(due(&list, &reminded, 10_000 - 60), vec![m.clone()], "a minute before");
         assert_eq!(due(&list, &reminded, 10_000 + 90), vec![m.clone()], "a little late still counts");
         assert!(due(&list, &reminded, 10_000 + 120).is_empty(), "long started: too late to remind");
-        reminded.insert((m.start, m.title.clone()));
+        reminded.insert(key(&m));
         assert!(due(&list, &reminded, 10_000 - 30).is_empty(), "never twice, even after the list is read again");
+        // another meeting at the same time, with the same title but its own call, still gets its banner
+        let other = Meeting { join: Some("https://meet.google.com/xyz".into()), ..m.clone() };
+        assert_eq!(due(&[m, other.clone()], &reminded, 10_000 - 30), vec![other]);
     }
 }
