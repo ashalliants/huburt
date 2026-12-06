@@ -29,6 +29,10 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: Test the release scripts
+        if: runner.os == 'macOS'
+        working-directory: .
+        run: ./scripts/test-release-scripts.sh
 
   windows-installer:
     name: Windows installer

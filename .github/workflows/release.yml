@@ -10,7 +10,11 @@ name: Release
 # Updates: the build jobs sign the update files with TAURI_SIGNING_PRIVATE_KEY (a repository secret; its public half is in
 # tauri.conf.json), and `publish` writes latest.json, which installed copies read from the `update-feed` release.
 #
-# Code signing switches itself on once its secrets exist (until then the release is unsigned, as before, with a warning):
+# Secrets are only in the steps that use them: tools are installed (pinned) in steps without any, and the updater key is
+# only in the steps that sign the finished update files.
+#
+# Code signing switches itself on once ALL of a platform's secrets exist. None: an unsigned build, with a warning. Only some:
+# the run fails and names the missing ones (scripts/check-secrets.sh).
 # - macOS: APPLE_CERTIFICATE (base64 .p12 of a "Developer ID Application" certificate), APPLE_CERTIFICATE_PASSWORD,
 #   APPLE_SIGNING_IDENTITY ("Developer ID Application: Name (TEAMID)"), and for notarising APPLE_ID,
 #   APPLE_APP_PASSWORD (an app-specific password) and APPLE_TEAM_ID.
@@ -69,34 +73,62 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Set up code signing (when its secrets exist)
-        id: sign
+      # Tools are downloaded in steps that hold no secrets, at pinned versions (the CLI matches the tauri crate)
+      - name: Install the Tauri CLI
+        shell: bash
+        run: npm install -g @tauri-apps/cli@2.12.6
+      - name: Check the signing secrets
+        id: secrets
         shell: bash
         env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: >-
+          ./scripts/check-secrets.sh Windows TAURI_SIGNING_PRIVATE_KEY --
+          AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE
+      - name: Install the signing tool
+        if: steps.secrets.outputs.signed == 'true'
+        shell: bash
+        run: cargo install artifact-signing-cli --version 0.12.0 --locked
+      - name: Signing settings
+        id: config
+        shell: bash
+        env:
+          SIGNED: ${{ steps.secrets.outputs.signed }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: |
-          # Extra build settings go in a file (not a step output, which can't carry values built from secrets)
+          # Extra build settings go in a file (a step output can't carry values built from secrets)
           config="$RUNNER_TEMP/build-config.json"
           echo "config=$config" >> "$GITHUB_OUTPUT"
-          if [ -z "$AZURE_CLIENT_SECRET" ]; then
-            echo "::warning title=Unsigned Windows build::No Azure Trusted Signing secrets, so the installers aren't code-signed and SmartScreen will warn. See docs/RELEASING.md."
-            echo '{"bundle":{"createUpdaterArtifacts":true}}' > "$config"
-            exit 0
+          if [ "$SIGNED" = "true" ]; then
+            cmd="artifact-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Huburt %1"
+            jq -n --arg cmd "$cmd" '{bundle: {windows: {signCommand: $cmd}}}' > "$config"
+          else
+            echo '{}' > "$config"
           fi
-          cargo install trusted-signing-cli --locked
-          cmd="trusted-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Huburt %1"
-          jq -n --arg cmd "$cmd" '{bundle: {createUpdaterArtifacts: true, windows: {signCommand: $cmd}}}' > "$config"
       - name: Build installers
+        shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # Only what the signing command needs while the installers are built and signed (not the updater key)
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: tauri build --bundles nsis,msi --config "${{ steps.config.outputs.config }}"
+      - name: Sign the update
         shell: bash
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --config "${{ steps.sign.outputs.config }}"
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          # The setup .exe is also the update installed copies download. The signature is bound to this version
+          # (requireSignedVersion in tauri.conf.json).
+          tauri signer sign --app-version "${TAG#v}" src-tauri/target/release/bundle/nsis/*-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -121,16 +153,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Set up code signing (when its secrets exist)
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@2.12.6
+      - name: Check the signing secrets
+        id: secrets
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: >-
+          ./scripts/check-secrets.sh macOS TAURI_SIGNING_PRIVATE_KEY --
+          APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID
+      - name: Set up code signing
+        if: steps.secrets.outputs.signed == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
-            echo "::warning title=Unsigned macOS build::No Developer ID secrets, so the app is signed ad-hoc and Gatekeeper will ask people to approve it. See docs/RELEASING.md."
-            exit 0
-          fi
+          # The certificate and the notarising login go into a temporary keychain, so the build step holds neither
           keychain="$RUNNER_TEMP/signing.keychain-db"
           keychain_password=$(openssl rand -base64 24)
           echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
@@ -141,14 +189,19 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
-          echo "SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          xcrun notarytool store-credentials huburt --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --keychain "$keychain"
+          {
+            echo "SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            echo "NOTARY_PROFILE=huburt"
+            echo "NOTARY_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
       - name: Build and package
+        run: ./scripts/package-macos.sh
+      - name: Sign the update
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
-          NOTARY_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: ./scripts/package-macos.sh
+        run: tauri signer sign --app-version "${TAG#v}" dist/*.app.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -165,7 +218,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Runs no build code: it only moves the finished files and their checksums onto the release.
+      # Runs no build code: it only moves the finished files and their checksums onto the release, and writes the feed.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: assets
@@ -188,16 +245,7 @@ jobs:
           # latest.json tells installed copies what the newest version is, where to download it and its signature. It is
           # kept on a fixed `update-feed` release (Huburt reads .../releases/download/update-feed/latest.json), because 0.x
           # releases are pre-releases, which GitHub's "latest release" link skips.
-          version="${TAG#v}"
-          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
-          mac=$(cd flat && ls *_macos-arm64.app.tar.gz)
-          win=$(cd flat && ls *-setup.exe)
-          jq -n --arg v "$version" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg mac_url "$base/$mac" --rawfile mac_sig "flat/$mac.sig" \
-            --arg win_url "$base/$win" --rawfile win_sig "flat/$win.sig" \
-            '{version: $v, notes: "See https://github.com/'"$GITHUB_REPOSITORY"'/releases/tag/v\($v)", pub_date: $date,
-              platforms: {"darwin-aarch64": {url: $mac_url, signature: ($mac_sig | rtrimstr("\n"))},
-                          "windows-x86_64": {url: $win_url, signature: ($win_sig | rtrimstr("\n"))}}}' > latest.json
+          ./scripts/update-feed.sh "$TAG" "$GITHUB_REPOSITORY" flat > latest.json
           cat latest.json
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" latest.json --clobber
           if ! gh release view update-feed --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

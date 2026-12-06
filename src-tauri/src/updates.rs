@@ -30,11 +30,33 @@ static READY: Mutex<Option<Ready>> = Mutex::new(None);
 /// The version waiting for a restart, if any.
 pub fn ready_version() -> Option<String> { READY.lock().unwrap().as_ref().map(|r| r.version.clone()) }
 
-/// Whether this copy updates itself: an installed copy, not one run from a build folder or with a core library from
-/// elsewhere (`HUBURT_CORE`, or a development build's core in Application Support, which an update would replace with the
-/// release build behind the developer's back). `HUB_NO_UPDATES` turns it off.
+/// What decides whether a copy updates itself.
+#[derive(Clone, Copy)]
+struct ThisCopy {
+    release_build: bool,
+    switched_off: bool,
+    installed: bool,
+    core_bundled: bool,
+    test_copy: bool,
+}
+
+/// Only a release build that is installed, runs its own bundled core, isn't a test copy and hasn't had updates switched off.
+/// Anything else would be replaced by the release build behind a developer's back.
+fn updates_itself(c: ThisCopy) -> bool {
+    c.release_build && !c.switched_off && c.installed && c.core_bundled && !c.test_copy
+}
+
+/// Whether this copy updates itself (see `updates_itself`): not a build run from a source folder, not one with a core
+/// library from elsewhere (`HUBURT_CORE`, or a development build's core in Application Support), not a test copy.
+/// `HUB_NO_UPDATES` turns it off.
 pub fn enabled() -> bool {
-    !cfg!(debug_assertions) && std::env::var("HUB_NO_UPDATES").is_err() && native::is_installed() && core_is_bundled()
+    updates_itself(ThisCopy {
+        release_build: !cfg!(debug_assertions),
+        switched_off: std::env::var_os("HUB_NO_UPDATES").is_some(),
+        installed: native::is_installed(),
+        core_bundled: core_is_bundled(),
+        test_copy: native::is_test_copy(),
+    })
 }
 
 /// macOS: the core library is the one inside this app, so an update replaces what is actually running.
@@ -108,8 +130,12 @@ pub fn restart_now(hub: &Arc<Hub>) {
     relaunch_when_gone(hub);
     #[cfg(windows)]
     {
-        let _ = hub;   // the installer exits this copy itself
-        run_installer(true);
+        // The installer exits this copy itself; if it couldn't start, the update stays ready to try again
+        if !run_installer(true) {
+            crate::notify_info("Couldn't update Huburt", "The update didn't start. Try Restart to Update again in a moment.");
+            hub.emit_state();
+            hub.update_tray();
+        }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     hub.app.exit(0);
@@ -119,6 +145,7 @@ pub fn restart_now(hub: &Arc<Hub>) {
 pub fn quit(hub: &Arc<Hub>) {
     #[cfg(windows)]
     {
+        // Quitting still quits if the installer can't start: the update is downloaded again after the next start
         if ready_version().is_some() {
             crate::log("updates: installing on quit");
             run_installer(false);
@@ -127,14 +154,19 @@ pub fn quit(hub: &Arc<Hub>) {
     hub.app.exit(0);
 }
 
-/// Runs the downloaded installer, which first exits this copy. `restart`: start Huburt again afterwards.
+/// Runs the downloaded installer, which first exits this copy. `restart`: start Huburt again afterwards. If it can't start,
+/// the update is kept (still offered as Restart to Update) and this returns false.
 #[cfg(windows)]
-fn run_installer(restart: bool) {
-    let Some(ready) = READY.lock().unwrap().take() else { return };
-    let (update, bytes) = ready.pending;
+fn run_installer(restart: bool) -> bool {
+    let Some(Ready { version, pending: (update, bytes) }) = READY.lock().unwrap().take() else { return false };
     let update = update.restart_after_install(restart);
-    if let Err(e) = update.install(bytes) {
-        crate::log(&format!("updates: installer failed: {e}"));
+    match update.install(&bytes) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::log(&format!("updates: installer failed: {e}"));
+            *READY.lock().unwrap() = Some(Ready { version, pending: (update, bytes) });
+            false
+        }
     }
 }
 
@@ -148,4 +180,36 @@ fn relaunch_when_gone(hub: &Arc<Hub>) {
         let _ = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg(&bundle).spawn();
     }
     hub.app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INSTALLED: ThisCopy = ThisCopy { release_build: true, switched_off: false, installed: true, core_bundled: true, test_copy: false };
+
+    #[test]
+    fn only_an_installed_release_copy_updates_itself() {
+        assert!(updates_itself(INSTALLED));
+        assert!(!updates_itself(ThisCopy { release_build: false, ..INSTALLED }), "a debug build");
+        assert!(!updates_itself(ThisCopy { switched_off: true, ..INSTALLED }), "HUB_NO_UPDATES");
+        assert!(!updates_itself(ThisCopy { installed: false, ..INSTALLED }), "run from a build folder");
+        assert!(!updates_itself(ThisCopy { core_bundled: false, ..INSTALLED }), "a development core (HUBURT_CORE, ./build.sh)");
+        assert!(!updates_itself(ThisCopy { test_copy: true, ..INSTALLED }), "a test copy");
+    }
+
+    #[test]
+    fn a_development_run_never_updates() {
+        // `cargo test` is a debug build run from the target folder
+        assert!(!enabled());
+    }
+
+    #[test]
+    fn the_feed_needs_signed_updates_for_the_version_they_claim() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = &conf["plugins"]["updater"];
+        assert_eq!(updater["requireSignedVersion"], true);
+        assert!(updater["pubkey"].as_str().is_some_and(|k| !k.is_empty()));
+        assert_eq!(updater["endpoints"][0], "https://github.com/ashalliants/huburt/releases/download/update-feed/latest.json");
+    }
 }

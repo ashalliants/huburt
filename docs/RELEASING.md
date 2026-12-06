@@ -33,6 +33,10 @@ from Application Support (`./build.sh` development builds) or from `HUBURT_CORE`
 
 Until the secrets below exist, releases are built exactly as before (macOS signed ad-hoc, Windows unsigned) and the release
 run shows a warning. Add them under **Settings → Secrets and variables → Actions** and the next release is signed.
+Add all of a platform's secrets: with only some of them, the release run stops and names the ones still missing.
+
+The secrets are only handed to the steps that use them. The build tools are installed, at pinned versions, before any
+secret is present, and the updater key is used only after the build, to sign the finished update files.
 
 ### macOS: Developer ID and notarisation
 
@@ -56,7 +60,7 @@ The app is then signed with the hardened runtime, notarised and stapled, so it o
 macOS ties the WhatsApp keychain approval to the signing identity instead of the exact build, so "Always Allow" survives
 updates.
 
-### Windows: Azure Trusted Signing
+### Windows: Azure Artifact Signing (formerly Trusted Signing)
 
 The cheapest route for individuals and small companies (about USD 10 a month); identity validation can take a few days.
 
@@ -75,5 +79,5 @@ The cheapest route for individuals and small companies (about USD 10 a month); i
 | `AZURE_SIGNING_ACCOUNT` | the Trusted Signing account name |
 | `AZURE_SIGNING_PROFILE` | the certificate profile name |
 
-The installers and the app inside them are then signed (`trusted-signing-cli`, through Tauri's `signCommand`). SmartScreen
+The installers and the app inside them are then signed (`artifact-signing-cli`, through Tauri's `signCommand`). SmartScreen
 builds trust in a new certificate over the first few hundred downloads, so a warning can still appear early on.
