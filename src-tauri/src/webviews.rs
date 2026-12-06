@@ -15,7 +15,7 @@ use tauri::{
 pub const SIDEBAR_W: f64 = 80.0;
 const OFFSCREEN_X: f64 = -20000.0;
 
-fn label(id: &str) -> String { format!("svc-{id}") }
+pub fn label(id: &str) -> String { format!("svc-{id}") }
 
 /// `HUB_TEST_STORES=1`: the pages use separate, empty logins, so a test copy run next to the Huburt you use never touches its
 /// sessions.

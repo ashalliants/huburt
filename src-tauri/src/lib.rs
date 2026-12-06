@@ -119,13 +119,17 @@ fn network(hub: H, online: bool) { hub.with(|c, a| c.set_offline(!online, std::t
 
 // MARK: commands the service pages call (allowed for remote origins in capabilities/remote.json)
 
-#[tauri::command]
-fn page_notify(hub: H, service: String, title: String, body: String) {
-    if let Some(def) = services::service(&service) { hub.page_notify(def.id, title, body); }
+/// The service a page speaks for: only its own (Slack's page can't report Calendar's meetings, for example).
+fn own_service(webview: &tauri::Webview, service: &str) -> Option<&'static services::Service> {
+    services::service(service).filter(|def| webview.label() == webviews::label(def.id))
 }
 #[tauri::command]
-fn page_probe(hub: H, service: String, kind: String, value: serde_json::Value) {
-    if let Some(def) = services::service(&service) { hub.page_probe(def.id, &kind, value); }
+fn page_notify(hub: H, webview: tauri::Webview, service: String, title: String, body: String) {
+    if let Some(def) = own_service(&webview, &service) { hub.page_notify(def.id, title, body); }
+}
+#[tauri::command]
+fn page_probe(hub: H, webview: tauri::Webview, service: String, kind: String, value: serde_json::Value) {
+    if let Some(def) = own_service(&webview, &service) { hub.page_probe(def.id, &kind, value); }
 }
 #[tauri::command]
 fn open_external(url: String) { native::open_url(&url); }

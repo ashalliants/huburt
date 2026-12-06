@@ -376,6 +376,7 @@ impl Core {
             s.next_wake = None;
         }
         Self::remember_signed_out(&mut self.settings, id, v);
+        if v && id == "calendar" { crate::calendar::clear(); }
         acts.push(Action::Save);
         crate::log(&format!("{id} {}", if v { "signed out" } else { "signed in again" }));
         if v {
@@ -461,6 +462,7 @@ impl Core {
             s.idle_deadline = None; s.wake_session = false; s.cred_wake = false; s.unread = 0; s.quiet = 0;
             s.last_checked = None; s.error = None; s.signed_out = false; s.keeping_online = false;
             Self::remember_signed_out(&mut self.settings, def.id, false);
+            if def.id == "calendar" { crate::calendar::clear(); }
             s.poll_gen += 1;
             if let Some(p) = &s.poller { p.reconfigure(None, true); }
             self.settings.disabled.push(def.id.to_string());
@@ -988,6 +990,12 @@ impl Hub {
                 if read_meetings { webviews::eval(self, id, crate::calendar::READ_JS); }
             }
             "events" if id == "calendar" => {
+                // only from the read this wake asked for (out of sight, after the page was ready)
+                let asked = self.with(|c, _| {
+                    let visible = c.is_visible(id);
+                    c.svcs.get(id).is_some_and(|s| s.wake_session && s.ready_fired && !visible)
+                });
+                if !asked { return; }
                 crate::calendar::set(crate::calendar::parse(&value));
                 // done: let the wake end now (the next tick closes the page)
                 self.with(|c, _| { if let Some(s) = c.svcs.get_mut(id) { if s.wake_session { s.wake_deadline = Some(Instant::now()); } } });

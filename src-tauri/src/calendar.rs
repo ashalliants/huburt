@@ -13,7 +13,7 @@ use std::{
 const AHEAD_SECS: i64 = 60;
 /// A meeting that started less than this long ago still gets its banner (Huburt was asleep, or the list just arrived).
 const LATE_SECS: i64 = 120;
-/// At most this many meetings are kept (the page reads up to 12).
+/// At most this many meetings are kept (the page sends at most this many, earliest first).
 const MAX_MEETINGS: usize = 40;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,8 +40,10 @@ fn now_secs() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as
 /// cut short, and a join link is kept only if it is an https video call link.
 pub fn parse(value: &serde_json::Value) -> Vec<Meeting> {
     let Some(items) = value.as_array() else { return vec![] };
+    // only the first entries are even looked at, so a huge list costs nothing (the page sends them earliest first)
     let mut out: Vec<Meeting> = items
         .iter()
+        .take(MAX_MEETINGS)
         .filter_map(|v| {
             let start_ms = v.get("start")?.as_f64()?;
             if !start_ms.is_finite() || start_ms <= 0.0 { return None; }
@@ -72,6 +74,11 @@ pub fn set(meetings: Vec<Meeting>) {
     let cutoff = now_secs() - 24 * 3600;
     st.reminded.retain(|(start, _)| *start > cutoff);
     st.meetings = meetings;
+}
+
+/// Calendar was signed out or turned off: forget its meetings, so no reminder comes from an old list.
+pub fn clear() {
+    if let Some(st) = STATE.lock().unwrap().as_mut() { st.meetings.clear(); }
 }
 
 /// Test aid (`HUB_TEST_STEPS=meeting:<seconds>:<wait>`): a pretend meeting with a Meet link, starting that many seconds
@@ -106,8 +113,8 @@ pub fn start(hub: &Arc<Hub>) {
         if to_show.is_empty() { continue; }
         let quiet = {
             let c = hub.core.lock().unwrap();
-            let enabled = c.svcs.get("calendar").is_some_and(|s| s.enabled);
-            !enabled || c.is_paused() || c.is_muted("calendar")
+            let on = c.svcs.get("calendar").is_some_and(|s| s.enabled && !s.signed_out);
+            !on || c.is_paused() || c.is_muted("calendar")
         };
         if quiet { continue; }
         for m in to_show { announce(&m, now); }
@@ -165,12 +172,14 @@ pub const READ_JS: &str = r#"(async function () {
       var k = parseInt(col.getAttribute('data-datekey'), 10);
       if (!(k > 0)) return;
       var y = 1970 + (k >> 9), m = (k >> 5) & 15, d = k & 31;
+      // The day's column is 24 hours plus a 1px border tall, and each meeting sits 1px above its start line, so this
+      // gives the exact minute (checked at two zoom levels: 40 and 48px an hour).
       var h = col.getBoundingClientRect().height;
-      var pxPerMin = h > 200 ? h / 1440 : 48 / 60;   // Calendar's grid is 48px an hour when it can't be measured
+      var pxPerMin = h > 200 ? (h - 1) / 1440 : 48 / 60;   // 48px an hour is Calendar's default, if it can't be measured
       col.querySelectorAll('[data-eventid]').forEach(function (chip) {
         var top = chip.style.top || '';
         if (!/px$/.test(top)) return;
-        var mins = Math.round(parseFloat(top) / pxPerMin / 5) * 5;
+        var mins = Math.round((parseFloat(top) + 1) / pxPerMin);
         var start = new Date(y, m - 1, d, 0, mins).getTime();
         if (start >= now - 5 * 60 * 1000 && start <= horizon) items.push({ chip: chip, start: start });
       });
@@ -184,8 +193,12 @@ pub const READ_JS: &str = r#"(async function () {
       dlg.dispatchEvent(new KeyboardEvent('keydown', esc));
       document.dispatchEvent(new KeyboardEvent('keydown', esc));
     };
-    for (var i = 0; i < items.length && i < 12; i++) {
+    // Every meeting is reported, earliest first. Details are opened while there's time (the wake lasts 45 seconds); a
+    // meeting past that is still reminded about, as "Meeting", and its banner opens Calendar.
+    var started = Date.now();
+    for (var i = 0; i < items.length && i < 40; i++) {
       var it = items[i], title = '', join = null;
+      if (Date.now() - started > 25000) { out.push({ start: it.start, title: '', join: null }); continue; }
       it.chip.click();
       // the first one can take a few seconds (Calendar loads the details view then)
       var dlg = await waitFor(function () { return document.querySelector('[role="dialog"]'); }, 6000);
@@ -232,6 +245,22 @@ mod tests {
         assert_eq!(parse(&json!({"not": "a list"})), vec![]);
         let long = parse(&json!([{ "start": 1.0e12, "title": "x".repeat(500) }]));
         assert_eq!(long[0].title.chars().count(), 120);
+    }
+
+    #[test]
+    fn a_huge_list_is_cut_before_it_is_read() {
+        let many: Vec<serde_json::Value> = (0..10_000).map(|i| json!({ "start": 1.0e12 + i as f64 * 60_000.0, "title": "x" })).collect();
+        let m = parse(&serde_json::Value::Array(many));
+        assert_eq!(m.len(), MAX_MEETINGS);
+        assert_eq!(m[0].start, 1_000_000_000, "the earliest are the ones kept");
+    }
+
+    #[test]
+    fn signing_out_forgets_the_meetings() {
+        set(vec![Meeting { start: now_secs() + 30, title: "Old account".into(), join: None }]);
+        clear();
+        let g = STATE.lock().unwrap();
+        assert!(g.as_ref().unwrap().meetings.is_empty());
     }
 
     #[test]
