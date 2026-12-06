@@ -35,6 +35,10 @@ Until the secrets below exist, releases are built exactly as before (macOS signe
 run shows a warning. Add them under **Settings → Secrets and variables → Actions** and the next release is signed.
 Add all of a platform's secrets: with only some of them, the release run stops and names the ones still missing.
 
+**Protect the release tags.** A release run builds and signs whatever the tag points at, using the workflow file from
+that same commit, so anyone who can push a `v*` tag can use the signing secrets. Add a tag ruleset (Settings → Rules →
+Rulesets → New tag ruleset, target `v*`) that only lets the maintainers create, update or delete those tags.
+
 The secrets are only handed to the steps that use them. The build tools are installed, at pinned versions, before any
 secret is present, and the updater key is used only after the build, to sign the finished update files.
 

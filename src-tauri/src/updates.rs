@@ -130,7 +130,9 @@ pub fn restart_now(hub: &Arc<Hub>) {
     relaunch_when_gone(hub);
     #[cfg(windows)]
     {
-        // The installer exits this copy itself; if it couldn't start, the update stays ready to try again
+        // The installer exits this copy itself, skipping the normal exit (and its save): save first. If it couldn't
+        // start, the update stays ready to try again.
+        hub.save_if_pending();
         if !run_installer(true) {
             crate::notify_info("Couldn't update Huburt", "The update didn't start. Try Restart to Update again in a moment.");
             hub.emit_state();
@@ -148,6 +150,7 @@ pub fn quit(hub: &Arc<Hub>) {
         // Quitting still quits if the installer can't start: the update is downloaded again after the next start
         if ready_version().is_some() {
             crate::log("updates: installing on quit");
+            hub.save_if_pending();   // the installer exits this copy itself, skipping the normal exit's save
             run_installer(false);
         }
     }
