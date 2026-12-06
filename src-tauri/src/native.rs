@@ -14,6 +14,12 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var(var).unwrap_or_default())
 }
 
+/// A test copy, run next to the Huburt you use: its own settings, log or logins (see docs/DEVELOPING.md). It doesn't hand
+/// over to the running copy the way a second launch normally does.
+pub fn is_test_copy() -> bool {
+    ["HUB_SETTINGS_DIR", "HUB_LOG_FILE", "HUB_TEST_STORES"].iter().any(|v| std::env::var_os(v).is_some())
+}
+
 /// Settings live here (`HUB_SETTINGS_DIR` overrides it, for tests).
 /// macOS: ~/Library/Application Support/Huburt. Windows: %APPDATA%\Huburt.
 pub fn settings_dir() -> PathBuf {
