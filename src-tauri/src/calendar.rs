@@ -83,9 +83,10 @@ pub fn set(meetings: Vec<Meeting>) {
     st.meetings = meetings;
 }
 
-/// Calendar was signed out or turned off: forget its meetings, so no reminder comes from an old list.
+/// Calendar was signed out or turned off: forget its meetings, so no reminder comes from an old list, and which were
+/// announced, so signing in again (perhaps as someone else) starts clean.
 pub fn clear() {
-    if let Some(st) = STATE.lock().unwrap().as_mut() { st.meetings.clear(); }
+    *STATE.lock().unwrap() = None;
 }
 
 /// Test aid (`HUB_TEST_STEPS=meeting:<seconds>:<wait>`): a pretend meeting with a Meet link, starting that many seconds
@@ -266,8 +267,7 @@ mod tests {
     fn signing_out_forgets_the_meetings() {
         set(vec![Meeting { start: now_secs() + 30, title: "Old account".into(), join: None }]);
         clear();
-        let g = STATE.lock().unwrap();
-        assert!(g.as_ref().unwrap().meetings.is_empty());
+        assert!(STATE.lock().unwrap().is_none(), "meetings and what was announced are both forgotten");
     }
 
     #[test]
