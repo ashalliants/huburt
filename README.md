@@ -28,7 +28,7 @@ people who only need these three services and are tired of apps that eat gigabyt
 
 | | |
 |---|---|
-| **Services** | Slack (all your workspaces), Gmail, WhatsApp Web. Each keeps its own separate login. |
+| **Services** | Slack (all your workspaces), Gmail, WhatsApp Web and Google Calendar. Each keeps its own separate login, except Calendar, which uses Gmail's Google account. Video call links (Meet, Zoom, Teams) always open in your browser. |
 | **Unread counts** | Per service, shown as badges in the sidebar and as a red dot on the menu bar / tray icon. Slack shows DMs and mentions, plus a quiet dot for unread channels. |
 | **Notifications** | Native banners; Reply and Mark as Read for Slack messages; click to open the exact conversation or email. |
 | **Memory** | Pages load on demand and unload after 5 minutes away. WhatsApp wakes for about 45 seconds every 5 minutes to sync, but a service that's turned off, or that you're signed out of, does nothing in the background at all. |

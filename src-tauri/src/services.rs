@@ -47,6 +47,10 @@ fn ua_chrome() -> Option<String> { Some(CHROME_UA.to_string()) }
 #[cfg(not(target_os = "macos"))]
 fn ua_chrome() -> Option<String> { None }
 
+/// Video calls: always opened in the browser (where the camera, microphone and screen sharing are set up), never in Huburt,
+/// even when the link is on a host that would otherwise stay inside (Meet is on google.com).
+pub const CALL_HOSTS: &[&str] = &["meet.google.com", "zoom.us", "zoom.com", "teams.microsoft.com", "teams.live.com", "webex.com", "whereby.com"];
+
 /// Hosts that always stay inside Hub (single sign-on providers), on top of each service's own hosts.
 pub const SIGN_IN_HOSTS: &[&str] = &[
     "google.com", "gstatic.com", "microsoft.com", "microsoftonline.com", "live.com", "okta.com", "oktapreview.com",
@@ -67,12 +71,17 @@ pub struct Service {
     pub hosts: &'static [&'static str],
     /// Fixed, so each service keeps its own login across launches (macOS 14+ persistent data store).
     pub store: [u8; 16],
+    /// The Windows profile folder (under `stores\`). Services that share a login (Gmail and Calendar are one Google account)
+    /// share a folder here and a `store` on macOS.
+    pub profile: &'static str,
     /// What the page is told its browser is (None: the web view's own identity). A function, because the right Safari version
     /// is read from the Mac when it is needed.
     pub user_agent: fn() -> Option<String>,
     /// Page is only loaded while you look at it; a poller (or sleep cycle) keeps the badge fresh.
     pub lazy: bool,
     pub has_poller: bool,
+    /// Nothing to check in the background (no unread count): the page is loaded while you look at it and unloaded after.
+    pub page_only: bool,
     /// Keep polling (and prefer its count over the page title) even while the page is open.
     pub poll_while_loaded: bool,
     pub poll_interval: u64,
@@ -89,6 +98,8 @@ pub struct Service {
     pub native_dark_class: Option<&'static str>,
     /// JavaScript expression true once the page has drawn its real content.
     pub rendered_js: Option<&'static str>,
+    /// Extra JavaScript run as each page of the service starts (see `CALENDAR_SIGN_IN_JS`).
+    pub start_js: Option<&'static str>,
     /// While the signed-in app itself is showing (`is_app_page`), only these hosts stay in Hub; every other link opens in
     /// the browser, even sign-in providers (those are only needed on a sign-in screen).
     pub app_hosts: &'static [&'static str],
@@ -102,12 +113,16 @@ fn host_matches(host: &str, domains: &[&str]) -> bool {
     domains.iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
+/// A video call link (see `CALL_HOSTS`).
+pub fn is_call(host: &str) -> bool { host_matches(&host.to_lowercase(), CALL_HOSTS) }
+
 impl Service {
     /// Should a link to `host`, followed from the page at `current` (host, path), stay inside Hub?
     /// On a sign-in screen the service's own sites and sign-in providers stay; once you're in the app itself, only the
     /// app's own sites do, so a GitHub link posted in a Slack message opens in the browser.
     pub fn stays_in_app(&self, host: &str, current: Option<(&str, &str)>) -> bool {
         let host = host.to_lowercase();
+        if is_call(&host) { return false; }
         if let Some((ch, cp)) = current {
             if (self.is_app_page)(ch, cp) {
                 return host_matches(&host, self.app_hosts);
@@ -143,13 +158,17 @@ pub fn test_store(mut id: [u8; 16]) -> [u8; 16] {
     id
 }
 
+/// Signed out, Calendar sends you to a Google Workspace sales page, which is no use to someone who just wants to sign in:
+/// go to Google's sign-in instead, which comes back to Calendar (and passes straight through if you're signed in after all).
+const CALENDAR_SIGN_IN_JS: &str = "if (location.hostname === 'workspace.google.com' && window.top === window) { location.replace('https://accounts.google.com/ServiceLogin?service=cl&passive=true&continue=' + encodeURIComponent('https://calendar.google.com/calendar/u/0/r')); }";
+
 pub static SERVICES: &[Service] = &[
     Service {
         id: "slack", name: "Slack", icon: "slack",
         url: "https://app.slack.com/client",
         hosts: &["slack.com", "slack-edge.com"],
-        store: store(2), user_agent: ua_chrome,
-        lazy: true, has_poller: true, poll_while_loaded: true, poll_interval: 30,
+        store: store(2), profile: "slack", user_agent: ua_chrome,
+        lazy: true, page_only: false, has_poller: true, poll_while_loaded: true, poll_interval: 30,
         unread_wording: "DMs/mentions",
         sleep_cycle: None, wake_ready_js: None, logged_out_js: None,
         darken_with_filter: false, native_dark_class: None,
@@ -157,14 +176,15 @@ pub static SERVICES: &[Service] = &[
         app_hosts: &["slack.com"],
         is_app_page: |h, p| h == "app.slack.com" && p.starts_with("/client"),
         app_page_js: "location.hostname === 'app.slack.com' && location.pathname.indexOf('/client') === 0",
+        start_js: None,
         title_parser: slack_title,
     },
     Service {
         id: "gmail", name: "Gmail", icon: "gmail",
         url: "https://mail.google.com/mail/u/0/",
         hosts: &["google.com", "gstatic.com", "googleusercontent.com"],
-        store: store(1), user_agent: ua_safari,
-        lazy: true, has_poller: true, poll_while_loaded: true, poll_interval: 60,
+        store: store(1), profile: "gmail", user_agent: ua_safari,
+        lazy: true, page_only: false, has_poller: true, poll_while_loaded: true, poll_interval: 60,
         unread_wording: "unread emails",
         sleep_cycle: None, wake_ready_js: None, logged_out_js: None,
         darken_with_filter: true, native_dark_class: None,
@@ -172,14 +192,15 @@ pub static SERVICES: &[Service] = &[
         app_hosts: &["mail.google.com"],
         is_app_page: |h, _| h == "mail.google.com",
         app_page_js: "location.hostname === 'mail.google.com'",
+        start_js: None,
         title_parser: gmail_title,
     },
     Service {
         id: "whatsapp", name: "WhatsApp", icon: "whatsapp",
         url: "https://web.whatsapp.com",
         hosts: &["whatsapp.com", "whatsapp.net"],
-        store: store(3), user_agent: ua_safari,
-        lazy: true, has_poller: false, poll_while_loaded: false, poll_interval: 60,
+        store: store(3), profile: "whatsapp", user_agent: ua_safari,
+        lazy: true, page_only: false, has_poller: false, poll_while_loaded: false, poll_interval: 60,
         unread_wording: "unread chats",
         sleep_cycle: Some(SleepCycle { interval: 300, awake_for: 45 }),
         wake_ready_js: Some("!!document.querySelector('#pane-side')"),
@@ -189,7 +210,26 @@ pub static SERVICES: &[Service] = &[
         app_hosts: &["whatsapp.com", "whatsapp.net"],
         is_app_page: |_, _| true,
         app_page_js: "true",
+        start_js: None,
         title_parser: whatsapp_title,
+    },
+    Service {
+        // The same Google login as Gmail (same store / profile), so signing in to one signs in to both
+        id: "calendar", name: "Calendar", icon: "calendar",
+        url: "https://calendar.google.com/calendar/u/0/r",
+        hosts: &["google.com", "gstatic.com", "googleusercontent.com"],
+        store: store(1), profile: "gmail", user_agent: ua_safari,
+        lazy: true, page_only: true, has_poller: false, poll_while_loaded: false, poll_interval: 60,
+        unread_wording: "events",
+        sleep_cycle: None, wake_ready_js: None, logged_out_js: None,
+        // Calendar has its own dark theme, which follows the system
+        darken_with_filter: false, native_dark_class: None,
+        rendered_js: Some("location.hostname !== 'calendar.google.com' || !!document.querySelector('[data-eventchip], [role=\"grid\"], [role=\"main\"] [data-datekey]')"),
+        app_hosts: &["calendar.google.com"],
+        is_app_page: |h, _| h == "calendar.google.com",
+        app_page_js: "location.hostname === 'calendar.google.com'",
+        start_js: Some(CALENDAR_SIGN_IN_JS),
+        title_parser: |_| 0,
     },
 ];
 
@@ -477,6 +517,29 @@ mod tests {
         assert!(gmail.stays_in_app("accounts.google.com", Some(("accounts.google.com", "/"))));
         let wa = service("whatsapp").unwrap();
         assert!(!wa.stays_in_app("github.com", Some(("web.whatsapp.com", "/"))));
+    }
+
+    #[test]
+    fn video_calls_always_open_in_the_browser() {
+        let cal = service("calendar").unwrap();
+        let in_app = Some(("calendar.google.com", "/calendar/u/0/r"));
+        assert!(!cal.stays_in_app("meet.google.com", in_app));
+        assert!(!cal.stays_in_app("meet.google.com", None), "even where google.com would stay (a sign-in screen)");
+        assert!(!cal.stays_in_app("us02web.zoom.us", in_app));
+        assert!(!service("slack").unwrap().stays_in_app("teams.microsoft.com", Some(("slack.com", "/signin"))));
+        assert!(cal.stays_in_app("calendar.google.com", in_app));
+        assert!(cal.stays_in_app("accounts.google.com", Some(("accounts.google.com", "/signin"))), "signing in stays");
+        assert!(is_call("Meet.Google.com") && !is_call("notzoom.us") && !is_call("google.com"));
+    }
+
+    #[test]
+    fn calendar_shares_gmails_google_login() {
+        let (gmail, cal) = (service("gmail").unwrap(), service("calendar").unwrap());
+        assert_eq!(gmail.store, cal.store);
+        assert_eq!(gmail.profile, cal.profile);
+        for other in ["slack", "whatsapp"] {
+            assert_ne!(service(other).unwrap().store, gmail.store, "{other} keeps its own login");
+        }
     }
 
     #[test]

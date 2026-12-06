@@ -226,7 +226,7 @@ impl Svc {
             last_presence_ping: None,
         }
     }
-    fn lazy(&self) -> bool { self.def.lazy && (self.has_poller || self.def.sleep_cycle.is_some()) }
+    fn lazy(&self) -> bool { self.def.lazy && (self.has_poller || self.def.sleep_cycle.is_some() || self.def.page_only) }
     fn needs_credentials(&self) -> bool { self.needs_creds }
     fn waking(&self) -> bool { self.loaded && !self.ready && self.error.is_none() }
 }
@@ -272,6 +272,7 @@ impl Core {
     }
     pub fn status_text(&self, s: &Svc) -> String {
         if !s.enabled { return "turned off".into(); }
+        if s.def.page_only { return String::new(); }   // nothing to count (Calendar)
         if s.signed_out { return "signed out".into(); }
         let mut parts = vec![];
         if s.unread > 0 { parts.push(format!("{} {}", s.unread, s.def.unread_wording)); }
@@ -280,7 +281,7 @@ impl Core {
     }
     pub fn summary_text(&self) -> String {
         let mut lines: Vec<String> = self.order.iter().filter_map(|id| self.svcs.get(id.as_str()))
-            .map(|s| format!("{}: {}", s.def.name, self.status_text(s))).collect();
+            .map(|s| match self.status_text(s) { t if t.is_empty() => s.def.name.to_string(), t => format!("{}: {t}", s.def.name) }).collect();
         if self.is_paused() { lines.push("Notifications paused".into()); }
         lines.join("\n")
     }
