@@ -247,7 +247,7 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
     #[cfg(not(target_os = "macos"))]
     {
         if let Ok(dir) = hub.app.path().app_data_dir() {
-            b = b.data_directory(dir.join(if test_stores() { "stores-test" } else { "stores" }).join(def.id));
+            b = b.data_directory(dir.join(if test_stores() { "stores-test" } else { "stores" }).join(def.profile));
         }
     }
     if let Some(ua) = (def.user_agent)() {
@@ -269,6 +269,9 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
         b = b.initialization_script(services::find_bar_js());
         b = b.initialization_script(services::mouse_history_js());
     }
+    if let Some(js) = def.start_js {
+        b = b.initialization_script(js);
+    }
     if def.darken_with_filter {
         b = b.initialization_script(services::dark_filter_js(def.native_dark_class));
     }
@@ -279,6 +282,15 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
     });
     let h = hub.clone();
     b = b.on_document_title_changed(move |_wv, title| h.page_title(id, &title));
+    // A video call opens in the browser however the page gets there (a link, a button that sets the address, a redirect)
+    b = b.on_navigation(|url| {
+        if url.host_str().is_some_and(services::is_call) {
+            crate::log("call link opened in the browser");
+            native::open_url(url.as_str());
+            return false;
+        }
+        true
+    });
     let h = hub.clone();
     b = b.on_new_window(move |url, _| {
         // window.open / target=_blank: stay in the app for the service itself and sign-in providers, otherwise the browser

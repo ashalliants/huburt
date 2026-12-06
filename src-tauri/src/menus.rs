@@ -25,7 +25,7 @@ pub fn tray_menu(hub: &Arc<Hub>) -> tauri::Result<Menu<tauri::Wry>> {
     let (lines, has_badge, paused, login) = {
         let c = hub.core.lock().unwrap();
         let lines: Vec<(String, String)> = c.order.iter().filter_map(|id| c.svcs.get(id.as_str())).filter(|s| s.enabled)
-            .map(|s| (s.def.id.to_string(), format!("{}  —  {}", s.def.name, c.status_text(s)))).collect();
+            .map(|s| (s.def.id.to_string(), match c.status_text(s) { t if t.is_empty() => s.def.name.to_string(), t => format!("{}  —  {t}", s.def.name) })).collect();
         (lines, c.tray_count() > 0, c.is_paused(), native::login_item_enabled())
     };
     let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = vec![];

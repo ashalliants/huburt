@@ -112,8 +112,12 @@ By default Huburt shows Gmail's "important unread" count, which matches the Inbo
 
 ### Which services does it support?
 
-Slack, Gmail and WhatsApp Web, and only those. The list is fixed in the code; there is no setting to add another. Adding a
-service means adding a poller and an entry in `services.rs` (see [Contributing](../CONTRIBUTING.md)).
+Slack, Gmail, WhatsApp Web and Google Calendar, and only those. The list is fixed in the code; there is no setting to add
+another. Adding a service means adding a poller and an entry in `services.rs` (see [Contributing](../CONTRIBUTING.md)).
+
+Calendar signs in with the same Google account as Gmail, so if Gmail is signed in, so is Calendar. It is only loaded while
+you look at it (and for five minutes after), so it costs nothing in the background. Joining a Google Meet, Zoom or Teams
+call from it opens the call in your browser, where your camera and microphone are set up.
 
 ### Can I use more than one Slack workspace?
 

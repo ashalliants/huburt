@@ -25,6 +25,7 @@
     slack: svg('<path d="M9.5 3.5 7.5 20.5M16.5 3.5l-2 17M4 8.5h16.5M3.5 15.5H20"/>'),
     whatsapp: svg('<path d="M12 3.5a8.5 8.5 0 0 0-7.3 12.8L3.5 20.5l4.3-1.1A8.5 8.5 0 1 0 12 3.5z"/><path d="M9 8.8c.2 3 2.700 5.500 6 6.200l1-1.600-2-1-.9.900c-.9-.4-1.700-1.200-2.100-2.100l.9-.9-1-2z"/>'),
     gmail: svg('<rect x="3.500" y="5.500" width="17" height="13" rx="2.500"/><path d="m4 7.500 8 6 8-6"/>'),
+    calendar: svg('<rect x="3.500" y="5" width="17" height="15.500" rx="2.500"/><path d="M3.500 10h17M8 3v4M16 3v4"/><path d="M8 14h2M14 14h2M8 17.500h2"/>'),
   };
   const iconFor = (name) => ICONS[name] || ICONS.slack;
   const POWER = svg('<path d="M12 3v8M6.800 6.800a7 7 0 1 0 10.400 0"/>').replace('stroke-width="1.8"', 'stroke-width="3"');
@@ -256,8 +257,8 @@
   function mockState(kind) {
     const mk = (name, icon, o) => Object.assign({ name, icon, enabled: true, unread: 0, quiet: 0, signedOut: false, muted: false, waking: false, error: null }, o || {});
     const s = {
-      order: ['slack', 'whatsapp', 'gmail'], selected: 'slack', paused: false,
-      services: { slack: mk('Slack', 'slack', { unread: 2 }), whatsapp: mk('WhatsApp', 'whatsapp', { quiet: 3 }), gmail: mk('Gmail', 'gmail') },
+      order: ['slack', 'whatsapp', 'gmail', 'calendar'], selected: 'slack', paused: false,
+      services: { slack: mk('Slack', 'slack', { unread: 2 }), whatsapp: mk('WhatsApp', 'whatsapp', { quiet: 3 }), gmail: mk('Gmail', 'gmail'), calendar: mk('Calendar', 'calendar') },
     };
     const sl = s.services.slack;
     switch (kind) {
