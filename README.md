@@ -34,10 +34,15 @@ people who only need these three services and are tired of apps that eat gigabyt
 | **Memory** | Pages load on demand and unload after 5 minutes away. WhatsApp wakes for about 45 seconds every 5 minutes to sync, but a service that's turned off, or that you're signed out of, does nothing in the background at all. |
 | **Dark mode** | Follows your system. Sites with no dark theme of their own (Gmail) are darkened, with images left alone. |
 | **Slack "show as online"** | Optional: keep your Slack status active during work hours, or always. See the [FAQ](docs/FAQ.md#can-huburt-keep-my-slack-status-active). |
-| **Quiet controls** | Mute one service for an hour or until 8am, pause all notifications, hide the red dot until something new arrives. |
-| **Start at login** | Starts hidden in the menu bar / tray. |
+| **Quiet controls** | Mute one service for an hour or until 8am, pause all notifications, hide the red dot until something new arrives (or middle-click the icon). |
+| **Start at login** | Starts hidden in the menu bar / tray. Only one copy ever runs: opening Huburt again (say, from an icon pinned to the taskbar) brings back the one that's running. |
+| **Window** | Reopens where you left it, at the same size. While it's open, the Dock / taskbar icon shows the unread count, and flashes when something new arrives while you're in another app. |
+| **Pages** | Zoom each service on its own (remembered), find on the page, back and forward, open what you're looking at in your browser or copy its link (right-click a service). |
+| **Downloads** | Saved to your Downloads folder, or one you choose; a notification when each one is done shows it in Finder / Explorer. |
+| **Offline** | Says plainly when you're offline, and reloads by itself the moment you're back. |
 | **Safe links** | Links in messages open in your default browser. Sign-in pages (Google, Microsoft, Okta, GitHub...) stay inside the app, but only while you're signing in. |
-| **Keyboard** | Cmd/Ctrl + 1 to 3 switch service, Cmd/Ctrl + R reloads, Cmd/Ctrl + W hides to the tray. |
+| **Keyboard** | Cmd/Ctrl + 1 to 3 switch service, Ctrl + Tab / Ctrl + Shift + Tab go to the next / previous one, Cmd/Ctrl + R reloads, Cmd/Ctrl + W hides to the tray, Cmd/Ctrl + plus / minus / 0 zoom, Cmd/Ctrl + F finds. Back and forward: Cmd + [ / ] on a Mac, Alt + ← / → on Windows, or the mouse's side buttons. |
+| **Help** | The menu bar / tray icon's Help menu copies a diagnostics report (counts and status only) to paste into a bug report. |
 
 ## Install
 

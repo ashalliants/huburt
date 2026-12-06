@@ -90,6 +90,9 @@ report can never overwrite a newer one.
 | `ui_thread.rs` | The dedicated thread that every window and web view operation is posted to (see Threads above). |
 | `services.rs` | The service list, link rules, and the JavaScript injected into pages. |
 | `menus.rs`, `tray.rs` | Menu bar / tray icon and menus (macOS app menu too). |
+| `page_tools.rs` | Zoom, find, back / forward, next / previous service, open in browser, copy link. |
+| `badge.rs`, `window_place.rs` | The unread count on the Dock / taskbar icon; remembering where the window was. |
+| `downloads.rs`, `diagnostics.rs` | Where downloads go and the banner when one finishes; the Copy Diagnostics report. |
 | `banner.rs`, `banner_win.rs` | Native notification banners with Reply / Mark as Read (UserNotifications on macOS, toasts on Windows). |
 | `native.rs` | Everything that differs per platform: file locations, opening links, start at login, Dock icon. |
 | `settings.rs`, `types.rs` | Settings file; types shared between the scheduler and the pollers. |
@@ -126,6 +129,9 @@ new). Windows has no keychain approval to protect, so there it is one ordinary p
   `disable:gmail`, `enable:gmail`). `HUB_TEST_GREETING=1` sends the daily greeting after 8 seconds.
 - `HUB_DEBUG_COOKIES=1` logs how many cookies each page's store holds (never their values).
 - `HUB_LOG_FILE=<path>` writes the log somewhere else (to test a second copy without mixing its log with your own).
+- `HUB_TEST_STORES=1` gives the pages separate, empty logins, so a test copy never touches the sessions of the Huburt you use.
+- Any of `HUB_SETTINGS_DIR`, `HUB_LOG_FILE` or `HUB_TEST_STORES` makes a test copy, which runs beside your Huburt instead of
+  handing over to it (normally a second launch just brings the running one to the front).
 - `ua:<service>` as a `HUB_TEST_STEPS` step logs the user agent that service's page reports (`ua:gmail:3`).
 - macOS: run the bundle with `open -n --env NAME=value --stdout f --stderr f Huburt.app`. `HUBURT_CORE=<path>` loads a
   different core library.
@@ -149,8 +155,12 @@ Same features as macOS, with these differences:
   (`toast_xml` in `banner.rs`, unit-tested on every platform). Huburt registers its name for toasts with a per-user registry
   key. A toast left in the Action Center from an earlier run can't be routed back after Huburt restarts, so it does nothing
   when clicked.
-- **Shortcuts:** Ctrl+1..9 switch service, Ctrl+R reloads, Ctrl+W / Ctrl+H hide to the tray. There is no menu bar in the
-  window; the pages report the shortcuts themselves (`shortcut` command).
+- **Shortcuts:** Ctrl+1..9 switch service, Ctrl+Tab / Ctrl+Shift+Tab next / previous service, Ctrl+R reloads, Ctrl+W / Ctrl+H
+  hide to the tray, Ctrl+plus / minus / 0 and Ctrl+mouse wheel zoom. There is no menu bar in the window; the pages report the
+  shortcuts themselves (`shortcut` command). Find (Ctrl+F, F3), back and forward (Alt+arrows, mouse side buttons) are
+  WebView2's own. On macOS, Huburt draws its own find bar in the page (`find_bar_js`) and handles the mouse's side buttons.
+- **Taskbar:** while the window is open, the unread count is a red overlay on the taskbar button (`badge.rs`), and the button
+  flashes when a banner arrives while you're in another app.
 - **Start at login** is the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registry entry, switched from the tray menu
   and turned on at the first launch of an installed copy.
 - Pages use WebView2's own browser identity (no user-agent override). On macOS, Gmail and WhatsApp are told they are talking to the Mac's real Safari (version read from `/Applications/Safari.app`) and Slack that it is Chrome: WebKit's default has no Safari part, which Gmail rejects. Each service has its own profile folder under

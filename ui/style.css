@@ -235,3 +235,17 @@ body {
   .spinner { animation-duration: 2.4s; }
   .cover { animation: none; }
 }
+
+/* Shown at the foot of the sidebar while there's no network */
+#offline {
+  margin-top: auto;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: var(--orange);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+#offline svg { width: 20px; height: 20px; }

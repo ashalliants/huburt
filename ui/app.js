@@ -79,10 +79,23 @@
     return btn;
   }
 
+  function offlineMark() {
+    let el = document.getElementById('offline');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'offline';
+      el.setAttribute('role', 'status');
+      el.title = "You're offline. Huburt will reconnect by itself as soon as your internet is back.";
+      el.innerHTML = `${WIFI_OFF}<span>Offline</span>`;
+    }
+    return el;
+  }
+
   function renderSidebar() {
     if (dragging) return;
     const frag = state.order.filter((id) => state.services[id]).map((id) =>
       renderTile(id, state.services[id], state.selected === id));
+    if (state.offline) frag.push(offlineMark());
     // Re-append in order (keeps existing nodes, so focus and hover survive)
     frag.forEach((el, i) => { if (sidebar.children[i] !== el) sidebar.insertBefore(el, sidebar.children[i] || null); });
     while (sidebar.children.length > frag.length) sidebar.lastChild.remove();
@@ -110,8 +123,11 @@
         el = cover(POWER_BIG, `${n} is turned off`, "Huburt isn't loading or checking it, so it uses no memory. Your login is kept.",
           `Turn On ${n}`, () => invoke('set_enabled', { id, enabled: true }));
       } else if (s.error) {
-        key = `err:${id}:${s.error}`;
-        el = cover(WIFI_OFF, s.error, 'Check your internet connection. Huburt will try again by itself as soon as you’re back online.',
+        key = `err:${id}:${s.error}:${state.offline}`;
+        const offline = state.offline;
+        el = cover(WIFI_OFF, s.error, offline
+          ? `${n} will load by itself as soon as your internet is back. Check your Wi-Fi or network cable.`
+          : 'Check your internet connection. Huburt will try again by itself as soon as you’re back online.',
           'Try Again', () => invoke('reload', { id }));
       } else if (s.waking) {
         key = `wake:${id}`;
@@ -168,7 +184,7 @@
     }
     const t = press.t;
     // Swap with whichever sibling the pointer is over, then keep the tile under the pointer
-    const siblings = [...sidebar.children].filter((c) => c !== t);
+    const siblings = [...sidebar.children].filter((c) => c !== t && c.dataset.id);
     for (const s of siblings) {
       const r = s.getBoundingClientRect();
       if (e.clientY > r.top && e.clientY < r.bottom) {
@@ -199,7 +215,7 @@
     p.t.classList.remove('dragging');
     p.t.style.transform = '';
     dragging = false;
-    const order = [...sidebar.children].map((c) => c.dataset.id);
+    const order = [...sidebar.children].filter((c) => c.dataset.id).map((c) => c.dataset.id);
     if (!cancelled && order.join() !== state.order.join()) {
       state.order = order;
       invoke('reorder', { order });
@@ -217,9 +233,13 @@
   // reloads the selected one, Ctrl+W / Ctrl+H hide the window to the tray.
   const isMac = /Mac/i.test(navigator.platform);
   document.addEventListener('keydown', (e) => {
-    if ((tauri && isMac) || !state || e.altKey || e.shiftKey) return;
+    if ((tauri && isMac) || !state || e.altKey) return;
+    if (e.ctrlKey && !e.metaKey && e.key === 'Tab') { e.preventDefault(); invoke('shortcut', { kind: 'step', n: e.shiftKey ? -1 : 1 }); return; }
     if (isMac ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return;
     const k = e.key.toLowerCase();
+    if (e.key === '+' || k === '=') { e.preventDefault(); invoke('shortcut', { kind: 'zoom', n: 1 }); return; }
+    if (e.shiftKey) return;
+    if (k === '-' || k === '0') { e.preventDefault(); invoke('shortcut', { kind: 'zoom', n: k === '-' ? -1 : 0 }); return; }
     if (/^[1-9]$/.test(k)) {
       const id = state.order[Number(k) - 1];
       if (id) { e.preventDefault(); invoke('select', { id }); }
@@ -245,6 +265,7 @@
       case 'error': sl.error = "Can't reach Slack"; break;
       case 'off': sl.enabled = false; s.services.gmail.enabled = false; break;
       case 'signedout': sl.signedOut = true; sl.unread = 0; s.services.whatsapp.signedOut = true; break;
+      case 'offline': s.offline = true; sl.error = "You're offline"; break;
       case 'badges': sl.unread = 142; s.services.whatsapp.unread = 7; s.services.gmail.quiet = 1; s.services.gmail.muted = true; break;
     }
     return s;
@@ -253,6 +274,11 @@
   if (tauri) {
     tauri.event.listen('state', (e) => setState(e.payload));
     invoke('get_state').then(setState);
+    // Tell Huburt when the network goes and comes back: it shows "You're offline" and retries the moment it's back
+    const network = () => invoke('network', { online: navigator.onLine });
+    window.addEventListener('online', network);
+    window.addEventListener('offline', network);
+    network();
   } else {
     const q = location.search, hash = location.hash;
     if (/[?&]dark\b/.test(q)) document.documentElement.dataset.theme = 'dark';

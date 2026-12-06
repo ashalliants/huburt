@@ -20,6 +20,25 @@ pub struct Settings {
     /// Services that were signed out when last seen. Remembered so a signed-out service stays completely quiet (no background
     /// page loads) from the moment Huburt starts, until you open it and sign in.
     pub signed_out: Vec<String>,
+    /// Where the window was and how big, so it opens there next time (None: centred at the default size).
+    pub window: Option<WindowPlace>,
+    /// service id -> page zoom (1.0 = 100%)
+    pub zoom: HashMap<String, f64>,
+    /// Where downloads are saved (None: the Downloads folder).
+    pub downloads_dir: Option<String>,
+    /// The "Huburt is still running" note has been shown (it's shown once, the first time the window is closed).
+    pub close_hint_shown: bool,
+}
+
+/// The window's place on screen: its outer top-left corner in physical pixels (monitors are laid out in those) and its
+/// inner size in logical pixels (so it is the same size on a screen with a different scale).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlace {
+    pub x: i32,
+    pub y: i32,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +54,10 @@ impl Default for Settings {
             last_greeting_day: String::new(),
             login_item_configured: false,
             signed_out: vec![],
+            window: None,
+            zoom: HashMap::new(),
+            downloads_dir: None,
+            close_hint_shown: false,
         }
     }
 }

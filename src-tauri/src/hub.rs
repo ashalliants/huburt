@@ -100,6 +100,10 @@ pub struct Core {
     pub next_presence_tick: Instant,
     pub greeting_since: Option<(Instant, Duration, Duration)>,
     pub idle_after: Duration,
+    /// A settings change that comes in bursts (dragging the window) is written once, at this time.
+    pub save_due: Option<Instant>,
+    /// The computer has no network, as Huburt's own page sees it (only known while the window is open).
+    pub offline: bool,
 }
 
 pub enum Action {
@@ -166,6 +170,7 @@ pub struct StateView {
     order: Vec<String>,
     selected: String,
     paused: bool,
+    offline: bool,
     services: HashMap<&'static str, ServiceView>,
 }
 
@@ -235,8 +240,28 @@ impl Core {
         let now = Instant::now();
         Core {
             settings, order, selected, window_visible: false, window_focused: false, svcs, acknowledged: HashMap::new(),
-            last_tick: now, next_presence_tick: now + Duration::from_secs(10), greeting_since: None, idle_after,
+            last_tick: now, next_presence_tick: now + Duration::from_secs(10), greeting_since: None, idle_after, save_due: None, offline: false,
         }
+    }
+
+    /// Huburt's own page saw the network go (`offline`) or come back. Coming back retries every page that couldn't load and
+    /// checks for messages straight away.
+    pub fn set_offline(&mut self, offline: bool, now: Instant, acts: &mut Vec<Action>) {
+        if self.offline == offline { return; }
+        self.offline = offline;
+        crate::log(if offline { "network: offline" } else { "network: back online" });
+        if !offline {
+            for s in self.svcs.values_mut() {
+                if s.error.is_some() { s.error_since = now.checked_sub(Duration::from_secs(60)); }
+                if s.has_poller { s.next_poll = now; }
+            }
+        }
+        acts.push(Action::State);
+    }
+
+    /// Writes the settings a second after the last of a run of changes (a window drag), once.
+    pub fn save_soon(&mut self, now: Instant) {
+        self.save_due = Some(now + Duration::from_secs(1));
     }
 
     pub fn is_visible(&self, id: &str) -> bool { self.window_visible && self.selected == id }
@@ -264,9 +289,11 @@ impl Core {
             order: self.order.clone(),
             selected: self.selected.clone(),
             paused: self.is_paused(),
+            offline: self.offline,
             services: self.svcs.iter().map(|(id, s)| (*id, ServiceView {
                 name: s.def.name, icon: s.def.icon, enabled: s.enabled, unread: s.unread, quiet: s.quiet,
-                signed_out: s.signed_out, muted: self.is_muted(id), waking: s.waking() && s.enabled, error: s.error.clone(),
+                signed_out: s.signed_out, muted: self.is_muted(id), waking: s.waking() && s.enabled,
+                error: s.error.as_ref().map(|e| if self.offline { "You're offline".to_string() } else { e.clone() }),
             })).collect(),
         }
     }
@@ -498,10 +525,11 @@ impl Core {
         let visible = self.is_visible(id);
         let Some(s) = self.svcs.get_mut(id) else { return };
 
-        // Waking cover: lift it as soon as the page has drawn, or after a grace period
+        // Waking cover: lift it as soon as the page has drawn, or after a grace period (a short one when there's no network)
         if s.loaded && !s.ready && s.error.is_none() {
             let waited = now.duration_since(s.load_started);
-            if !s.page_finished && waited > Duration::from_secs(25) {
+            let give_up = if self.offline && visible { Duration::from_secs(3) } else { Duration::from_secs(25) };
+            if !s.page_finished && waited > give_up {
                 s.error = Some(format!("Can't reach {}", s.def.name));
                 s.error_since = Some(now);
                 crate::log(&format!("{id} page failed to load"));
@@ -525,8 +553,9 @@ impl Core {
                 acts.push(Action::Probe(id, "loggedout", js.to_string()));
             }
         }
-        // Can't reach: try again every so often (there is no "network is back" hook)
-        if let (Some(since), true) = (s.error_since, s.error.is_some()) {
+        // Can't reach: try again every so often. While the window is open and knows there is no network, wait for it to come
+        // back instead (`set_offline` retries straight away then).
+        if let (Some(since), true, false) = (s.error_since, s.error.is_some(), self.offline && self.window_visible) {
             if now.duration_since(since) > Duration::from_secs(30) {
                 s.error = None;
                 s.error_since = None;
@@ -731,6 +760,12 @@ impl Hub {
     }
 
     /// Writes the settings file (serialised with every other save, and always the newest settings; see `Settings::save_latest`).
+    /// Writes the settings now if a save is waiting (`save_soon`), e.g. when quitting.
+    pub fn save_if_pending(self: &Arc<Self>) {
+        let pending = self.core.lock().unwrap().save_due.take().is_some();
+        if pending { self.save_settings(); }
+    }
+
     pub fn save_settings(self: &Arc<Self>) {
         Settings::save_latest(|| self.core.lock().unwrap().settings.clone());
     }
@@ -740,7 +775,9 @@ impl Hub {
         let mut acts = vec![];
         let greet = {
             let mut c = self.core.lock().unwrap();
-            c.tick(Instant::now(), &mut acts);
+            let now = Instant::now();
+            c.tick(now, &mut acts);
+            if c.save_due.is_some_and(|t| now >= t) { c.save_due = None; acts.push(Action::Save); }
             c.greeting_ready()
         };
         if greet { self.greet(false); }
@@ -993,6 +1030,7 @@ impl Hub {
     pub fn set_window_visible(self: &Arc<Self>, visible: bool) {
         self.with(|c, a| {
             c.window_visible = visible;
+            if !visible { c.offline = false; }   // nothing watches the network while the window is closed: assume it's there
             c.refresh_visibility(a);
         });
     }
@@ -1125,12 +1163,16 @@ impl Hub {
     // MARK: notifications, badge, tray
 
     pub fn notify(self: &Arc<Self>, svc: &'static Service, item: NotificationItem) {
-        let skip = {
+        let (skip, open_elsewhere) = {
             let c = self.core.lock().unwrap();
-            c.is_paused() || c.is_muted(svc.id) || (c.window_visible && c.window_focused && c.selected == svc.id)
+            (c.is_paused() || c.is_muted(svc.id) || (c.window_visible && c.window_focused && c.selected == svc.id), c.window_visible && !c.window_focused)
         };
         if skip { return; }
         native::post_banner(self, svc, &item);
+        if open_elsewhere {
+            let hub = self.clone();
+            self.ui.post("ask for attention", move || crate::badge::ask_for_attention(&hub));
+        }
     }
 
     pub fn emit_state(self: &Arc<Self>) {
@@ -1151,7 +1193,7 @@ impl Hub {
             (c.tray_count(), c.summary_text())
         };
         let hub = self.clone();
-        self.ui.post("update tray", move || crate::tray::update(&hub, total, &summary));
+        self.ui.post("update tray", move || { crate::tray::update(&hub, total, &summary); crate::badge::update(&hub, total); });
     }
 
     // MARK: daily greeting
