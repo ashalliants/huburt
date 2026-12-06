@@ -66,6 +66,7 @@ fn show_window_now(hub: &Arc<Hub>, pick_urgent: bool) {
     native::set_dock_icon_visible(&hub.app, true);
     let win = ensure_window(hub);
     let _ = win.show();
+    let _ = win.unminimize();   // a minimised window (Windows taskbar) must be restored, not just shown
     let _ = win.set_focus();
     ensure_ui(hub, &win);
     hub.set_window_visible(true);
