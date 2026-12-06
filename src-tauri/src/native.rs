@@ -120,9 +120,11 @@ pub fn reveal_file(path: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // explorer wants "/select," and the path as one argument
-        let mut arg = std::ffi::OsString::from("/select,");
+        // explorer wants exactly /select,"C:\path with spaces\file" (quoting the whole argument doesn't work).
+        // A Windows path can't contain a quote, so wrapping it in quotes is safe.
+        let mut arg = std::ffi::OsString::from("/select,\"");
         arg.push(path.as_os_str());
+        arg.push("\"");
         let _ = std::process::Command::new("explorer.exe").raw_arg(arg).spawn();
     }
     #[cfg(not(any(target_os = "macos", windows)))]
