@@ -223,10 +223,13 @@ jobs:
       contents: write
     steps:
       # Runs no build code: it only moves the finished files and their checksums onto the release, and writes the feed.
+      # Its helper scripts come from the default branch, never from the tag being released: this job can write to
+      # releases, so it only runs reviewed code (and rebuilding a tag older than the scripts still works).
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+          sparse-checkout: scripts
       - uses: actions/download-artifact@v4
         with:
           path: assets
