@@ -259,9 +259,9 @@ impl Core {
         acts.push(Action::State);
     }
 
-    /// Writes the settings a second from now, once, however many changes arrive in between.
+    /// Writes the settings a second after the last of a run of changes (a window drag), once.
     pub fn save_soon(&mut self, now: Instant) {
-        if self.save_due.is_none() { self.save_due = Some(now + Duration::from_secs(1)); }
+        self.save_due = Some(now + Duration::from_secs(1));
     }
 
     pub fn is_visible(&self, id: &str) -> bool { self.window_visible && self.selected == id }

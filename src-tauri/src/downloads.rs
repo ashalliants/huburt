@@ -34,21 +34,40 @@ pub fn unique_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Pa
     dest
 }
 
-/// Remembers where each download in progress is going (macOS doesn't say when it finishes).
+/// Where each download in progress is going, by URL, oldest first (the same URL can be downloading twice). The places
+/// are also kept free: two downloads of "report.pdf" at once get "report.pdf" and "report 1.pdf", not the same file.
 #[derive(Default, Clone)]
-pub struct InFlight(Arc<Mutex<HashMap<String, PathBuf>>>);
+pub struct InFlight(Arc<Mutex<HashMap<String, Vec<PathBuf>>>>);
 
 impl InFlight {
     /// A page asked to download `url`, suggesting `destination`: decide where it really goes.
     pub fn requested(&self, hub: &Arc<Hub>, url: &str, destination: &mut PathBuf) {
+        let dir = folder(hub);
+        self.reserve(&dir, url, destination, |p| p.exists());
+    }
+
+    /// Picks and reserves the place, under one lock so a download starting at the same moment can't pick it too.
+    fn reserve(&self, dir: &Path, url: &str, destination: &mut PathBuf, exists: impl Fn(&Path) -> bool) {
         let name = destination.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        *destination = unique_path(&folder(hub), &name, |p| p.exists());
-        self.0.lock().unwrap().insert(url.to_string(), destination.clone());
+        let mut all = self.0.lock().unwrap();
+        let taken = |p: &Path| exists(p) || all.values().flatten().any(|q| q == p);
+        *destination = unique_path(dir, &name, taken);
+        all.entry(url.to_string()).or_default().push(destination.clone());
+    }
+
+    /// Forgets the download of `url` that ended at `path`, or the oldest one of `url` when the system didn't say where.
+    fn take(&self, url: &str, path: Option<&Path>) -> Option<PathBuf> {
+        let mut all = self.0.lock().unwrap();
+        let list = all.get_mut(url)?;
+        let i = path.and_then(|p| list.iter().position(|q| q == p)).unwrap_or(0);
+        let dest = (i < list.len()).then(|| list.remove(i));
+        if list.is_empty() { all.remove(url); }
+        dest
     }
 
     /// The download of `url` ended.
     pub fn finished(&self, url: &str, path: Option<PathBuf>, success: bool) {
-        let dest = self.0.lock().unwrap().remove(url);
+        let dest = self.take(url, path.as_deref());
         let path = path.or(dest);
         let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "The file".into());
         crate::log(&format!("download {}", if success { "finished" } else { "failed" }));
@@ -90,6 +109,22 @@ mod tests {
         assert_eq!(unique_path(dir, "report.pdf", taken), Path::new("/dl/report 2.pdf"));
         assert_eq!(unique_path(dir, "notes", |p| p == Path::new("/dl/notes")), Path::new("/dl/notes 1"));
         assert_eq!(unique_path(dir, "new.txt", |_| false), Path::new("/dl/new.txt"));
+    }
+
+    #[test]
+    fn two_downloads_at_once_never_share_a_file() {
+        let (fl, dir) = (InFlight::default(), Path::new("/dl"));
+        let (mut a, mut b, mut c) = (PathBuf::from("report.pdf"), PathBuf::from("report.pdf"), PathBuf::from("report.pdf"));
+        fl.reserve(dir, "https://x/r", &mut a, |_| false);
+        fl.reserve(dir, "https://x/r", &mut b, |_| false);   // the same link, clicked twice
+        assert_eq!((a.as_path(), b.as_path()), (Path::new("/dl/report.pdf"), Path::new("/dl/report 1.pdf")));
+        // the second finished first and said where: the first is still known
+        assert_eq!(fl.take("https://x/r", Some(&b)), Some(b.clone()));
+        assert_eq!(fl.take("https://x/r", None), Some(a.clone()));
+        assert_eq!(fl.take("https://x/r", None), None);
+        // once both are done, the name is free again (the file itself then exists, which `exists` checks)
+        fl.reserve(dir, "https://x/other", &mut c, |_| false);
+        assert_eq!(c, Path::new("/dl/report.pdf"));
     }
 
     #[test]
