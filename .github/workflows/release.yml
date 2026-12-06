@@ -215,6 +215,10 @@ jobs:
     name: Attach to the release
     needs: [windows, macos]
     runs-on: ubuntu-latest
+    # One release at a time writes the update feed, so two runs can't interleave
+    concurrency:
+      group: update-feed
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -252,4 +256,10 @@ jobs:
             gh release create update-feed --repo "$GITHUB_REPOSITORY" --prerelease --title "Update feed" \
               --notes "Not a release to download: installed copies of Huburt read latest.json here to find new versions."
           fi
-          gh release upload update-feed --repo "$GITHUB_REPOSITORY" latest.json --clobber
+          # Never move the feed backwards (rebuilding an old tag, or an older run finishing last)
+          if gh release view update-feed --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx latest.json; then
+            gh release download update-feed --repo "$GITHUB_REPOSITORY" --pattern latest.json --output current.json
+          fi
+          if ./scripts/feed-is-older.sh "$TAG" current.json; then
+            gh release upload update-feed --repo "$GITHUB_REPOSITORY" latest.json --clobber
+          fi

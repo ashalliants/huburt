@@ -158,13 +158,22 @@ pub fn quit(hub: &Arc<Hub>) {
 /// the update is kept (still offered as Restart to Update) and this returns false.
 #[cfg(windows)]
 fn run_installer(restart: bool) -> bool {
-    let Some(Ready { version, pending: (update, bytes) }) = READY.lock().unwrap().take() else { return false };
-    let update = update.restart_after_install(restart);
-    match update.install(&bytes) {
+    install_waiting(&READY, |ready| {
+        let (update, bytes) = &ready.pending;
+        update.clone().restart_after_install(restart).install(bytes)
+    })
+}
+
+/// Takes the update waiting in `slot` and installs it. On failure it goes back in the slot, so it is still offered.
+/// The lock isn't held while installing.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn install_waiting<T, E: std::fmt::Display>(slot: &Mutex<Option<T>>, install: impl FnOnce(&T) -> Result<(), E>) -> bool {
+    let Some(waiting) = slot.lock().unwrap().take() else { return false };
+    match install(&waiting) {
         Ok(()) => true,
         Err(e) => {
             crate::log(&format!("updates: installer failed: {e}"));
-            *READY.lock().unwrap() = Some(Ready { version, pending: (update, bytes) });
+            *slot.lock().unwrap() = Some(waiting);
             false
         }
     }
@@ -196,6 +205,18 @@ mod tests {
         assert!(!updates_itself(ThisCopy { installed: false, ..INSTALLED }), "run from a build folder");
         assert!(!updates_itself(ThisCopy { core_bundled: false, ..INSTALLED }), "a development core (HUBURT_CORE, ./build.sh)");
         assert!(!updates_itself(ThisCopy { test_copy: true, ..INSTALLED }), "a test copy");
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_update_waiting() {
+        let slot = Mutex::new(Some("1.2.3"));
+        assert!(!install_waiting(&slot, |_| Err("the installer didn't start")));
+        assert_eq!(*slot.lock().unwrap(), Some("1.2.3"), "still offered as Restart to Update");
+        let mut installed = None;
+        assert!(install_waiting(&slot, |v| { installed = Some(*v); Ok::<_, String>(()) }));
+        assert_eq!(installed, Some("1.2.3"));
+        assert_eq!(*slot.lock().unwrap(), None, "installed, so no longer waiting");
+        assert!(!install_waiting(&slot, |_| Ok::<_, String>(())), "nothing waiting: nothing to install");
     }
 
     #[test]

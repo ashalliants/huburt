@@ -26,4 +26,12 @@ out KEY=k A=1 B=2 | grep -q "signed=true" || fail "all signing secrets should si
 if msg=$(out KEY=k A=1); then fail "only some signing secrets must fail"; fi
 grep -q "Also set B" <<< "$msg" || fail "the error must name the missing secret"
 if out A=1 B=2 > /dev/null; then fail "a missing required secret must fail"; fi
+# feed-is-older.sh: publish when there's no feed, the same version or a newer one; never move it backwards
+echo '{"version":"1.2.3"}' > "$tmp/feed.json"
+./feed-is-older.sh v1.2.3 "$tmp/nothing.json" || fail "no feed yet should publish"
+./feed-is-older.sh v1.2.3 "$tmp/feed.json" || fail "a rebuild of the same version should publish"
+./feed-is-older.sh v1.10.0 "$tmp/feed.json" || fail "a newer version should publish (1.10 > 1.2)"
+if ./feed-is-older.sh v1.2.2 "$tmp/feed.json" > /dev/null; then fail "an older version must not replace the feed"; fi
+if ./feed-is-older.sh v0.9.9 "$tmp/feed.json" > /dev/null; then fail "an older version must not replace the feed"; fi
+
 echo "release scripts: ok"
