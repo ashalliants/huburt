@@ -76,6 +76,7 @@ fn banner_event(hub: &Arc<Hub>, e: banner::Event) {
             // greeting: open on whatever needs you most; otherwise on the service the banner was about
             if info.contains_key("greeting") || info.contains_key("open") { webviews::show_window(hub, true); }
             if let Some(path) = info.get("reveal") { native::reveal_file(std::path::Path::new(path)); }
+            if info.contains_key("folder") { native::open_folder(&downloads::folder(hub)); }
             if let Some(id) = info.get("service") {
                 hub.select(id);
                 webviews::show_window(hub, false);
@@ -185,8 +186,14 @@ pub fn run() {
             spawn_test_hooks(hub);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error running hub");
+        .build(tauri::generate_context!())
+        .expect("error running hub")
+        .run(|app, event| {
+            // Quitting within a second of moving the window would otherwise lose its new place (saves wait a second)
+            if let tauri::RunEvent::Exit = event {
+                if let Some(hub) = app.try_state::<Arc<Hub>>() { hub.save_if_pending(); }
+            }
+        });
 }
 
 /// Test aids: HUB_TEST_STEPS="select:slack:20,hide:20,show:5" walks through states for memory measurements;

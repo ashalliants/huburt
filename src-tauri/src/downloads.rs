@@ -37,7 +37,14 @@ pub fn unique_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Pa
 /// Where each download in progress is going, by URL, oldest first (the same URL can be downloading twice). The places
 /// are also kept free: two downloads of "report.pdf" at once get "report.pdf" and "report 1.pdf", not the same file.
 #[derive(Default, Clone)]
-pub struct InFlight(Arc<Mutex<HashMap<String, Vec<PathBuf>>>>);
+pub struct InFlight(Arc<Mutex<HashMap<String, Vec<Going>>>>);
+
+/// One download in progress.
+struct Going {
+    to: PathBuf,
+    /// False once a download of the same link finished without saying where: this one might be the file that finished.
+    sure: bool,
+}
 
 impl InFlight {
     /// The one list every page uses: the downloads folder is shared, so the reservations must be too.
@@ -56,17 +63,29 @@ impl InFlight {
     fn reserve(&self, dir: &Path, url: &str, destination: &mut PathBuf, exists: impl Fn(&Path) -> bool) {
         let name = destination.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let mut all = self.0.lock().unwrap();
-        let taken = |p: &Path| exists(p) || all.values().flatten().any(|q| q == p);
+        let taken = |p: &Path| exists(p) || all.values().flatten().any(|g| g.to == p);
         *destination = unique_path(dir, &name, taken);
-        all.entry(url.to_string()).or_default().push(destination.clone());
+        all.entry(url.to_string()).or_default().push(Going { to: destination.clone(), sure: true });
     }
 
-    /// Forgets the download of `url` that ended at `path`, or the oldest one of `url` when the system didn't say where.
+    /// Forgets the download of `url` that ended at `path`, and returns where it went. When the system didn't say where and
+    /// it can't be told which download of that link it was, one entry is forgotten (so the list doesn't grow) but no place
+    /// is returned, so no banner points at a file that may still be downloading; the others of that link are then unsure.
     fn take(&self, url: &str, path: Option<&Path>) -> Option<PathBuf> {
         let mut all = self.0.lock().unwrap();
         let list = all.get_mut(url)?;
-        let i = path.and_then(|p| list.iter().position(|q| q == p)).unwrap_or(0);
-        let dest = (i < list.len()).then(|| list.remove(i));
+        let known = match path {
+            Some(p) => list.iter().position(|g| g.to == p),
+            None => (list.len() == 1 && list[0].sure).then_some(0),
+        };
+        let dest = match known {
+            Some(i) => Some(list.remove(i).to),
+            None => {
+                list.remove(0);
+                list.iter_mut().for_each(|g| g.sure = false);
+                None
+            }
+        };
         if list.is_empty() { all.remove(url); }
         dest
     }
@@ -82,7 +101,7 @@ impl InFlight {
                 let place = if cfg!(target_os = "macos") { "Finder" } else { "its folder" };
                 crate::notify_with(&format!("Downloaded {name}"), &format!("Click to show it in {place}."), [("reveal".to_string(), p.display().to_string())].into());
             }
-            (true, None) => {}
+            (true, None) => crate::notify_with("Download finished", "Click to open the downloads folder.", [("folder".to_string(), "1".to_string())].into()),
             (false, _) => crate::notify_with("Download didn't finish", &format!("{name} couldn't be saved. Try downloading it again."), Default::default()),
         }
     }
@@ -126,11 +145,22 @@ mod tests {
         assert_eq!((a.as_path(), b.as_path()), (Path::new("/dl/report.pdf"), Path::new("/dl/report 1.pdf")));
         // the second finished first and said where: the first is still known
         assert_eq!(fl.take("https://x/r", Some(&b)), Some(b.clone()));
-        assert_eq!(fl.take("https://x/r", None), Some(a.clone()));
+        assert_eq!(fl.take("https://x/r", None), Some(a.clone()), "only one left, so it must be that one");
         assert_eq!(fl.take("https://x/r", None), None);
         // once both are done, the name is free again (the file itself then exists, which `exists` checks)
         fl.reserve(dir, "https://x/other", &mut c, |_| false);
         assert_eq!(c, Path::new("/dl/report.pdf"));
+    }
+
+    #[test]
+    fn an_unnamed_finish_never_points_at_the_wrong_file() {
+        let (fl, dir) = (InFlight::default(), Path::new("/dl"));
+        let (mut a, mut b) = (PathBuf::from("r.pdf"), PathBuf::from("r.pdf"));
+        fl.reserve(dir, "https://x/r", &mut a, |_| false);
+        fl.reserve(dir, "https://x/r", &mut b, |_| false);
+        assert_eq!(fl.take("https://x/r", None), None, "two in progress: which one finished is unknown");
+        assert_eq!(fl.take("https://x/r", None), None, "and the list is cleaned up all the same");
+        assert!(fl.0.lock().unwrap().is_empty());
     }
 
     #[test]
