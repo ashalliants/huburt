@@ -34,17 +34,19 @@ pub fn ready_version() -> Option<String> { READY.lock().unwrap().as_ref().map(|r
 /// elsewhere (`HUBURT_CORE`, or a development build's core in Application Support, which an update would replace with the
 /// release build behind the developer's back). `HUB_NO_UPDATES` turns it off.
 pub fn enabled() -> bool {
-    if cfg!(debug_assertions) || std::env::var("HUB_NO_UPDATES").is_ok() || !native::is_installed() {
-        return false;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if std::env::var("HUBURT_CORE").is_ok() { return false; }
-        let bundled_core = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|c| c.join("Frameworks/libhuburt_core.dylib")));
-        if !bundled_core.is_some_and(|p| p.exists()) { return false; }
-    }
-    true
+    !cfg!(debug_assertions) && std::env::var("HUB_NO_UPDATES").is_err() && native::is_installed() && core_is_bundled()
 }
+
+/// macOS: the core library is the one inside this app, so an update replaces what is actually running.
+#[cfg(target_os = "macos")]
+fn core_is_bundled() -> bool {
+    if std::env::var("HUBURT_CORE").is_ok() { return false; }
+    let bundled_core = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|c| c.join("Frameworks/libhuburt_core.dylib")));
+    bundled_core.is_some_and(|p| p.exists())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn core_is_bundled() -> bool { true }
 
 /// Starts checking in the background.
 pub fn start(hub: &Arc<Hub>) {
