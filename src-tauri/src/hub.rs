@@ -761,6 +761,12 @@ impl Hub {
     }
 
     /// Writes the settings file (serialised with every other save, and always the newest settings; see `Settings::save_latest`).
+    /// Writes the settings now if a save is waiting (`save_soon`), e.g. when quitting.
+    pub fn save_if_pending(self: &Arc<Self>) {
+        let pending = self.core.lock().unwrap().save_due.take().is_some();
+        if pending { self.save_settings(); }
+    }
+
     pub fn save_settings(self: &Arc<Self>) {
         Settings::save_latest(|| self.core.lock().unwrap().settings.clone());
     }
