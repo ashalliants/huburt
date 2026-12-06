@@ -587,6 +587,21 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_side_buttons_go_back_and_forward() {
+        let js = mouse_history_js();
+        assert!(js.contains("e.button === 3") && js.contains("history.back()"));
+        assert!(js.contains("e.button === 4") && js.contains("history.forward()"));
+    }
+
+    #[test]
+    fn a_test_copy_never_shares_a_login_with_the_real_one() {
+        for svc in SERVICES {
+            assert_ne!(test_store(svc.store), svc.store, "{}", svc.id);
+            assert!(SERVICES.iter().all(|other| test_store(svc.store) != other.store), "{}", svc.id);
+        }
+    }
+
+    #[test]
     fn probes_accept_expressions_that_end_with_a_semicolon() {
         let js = probe_js("slack", "harvest", "(function () { return 1; })();");
         assert!(js.contains("v = ((function () { return 1; })());"), "{js}");
