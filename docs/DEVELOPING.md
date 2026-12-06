@@ -128,7 +128,8 @@ new). Windows has no keychain approval to protect, so there it is one ordinary p
 - `--hidden`: start in the menu bar / tray only.
 - `HUB_IDLE_SECONDS`, `HUB_WAKE_INTERVAL`, `HUB_WAKE_AWAKE`, `HUB_WAKE_SETTLE`: shorten the timers.
 - `HUB_TEST_STEPS="select:slack:20,probe:slack:5,hide:30,show:5"` walks through states (seconds each; also `online:work`,
-  `disable:gmail`, `enable:gmail`). `HUB_TEST_GREETING=1` sends the daily greeting after 8 seconds.
+  `disable:gmail`, `enable:gmail`, `meeting:65` for a pretend meeting 65 seconds away, to see its reminder, and `js:calendar` to log the value of the
+  expression in `HUB_TEST_JS` on that page). `HUB_TEST_GREETING=1` sends the daily greeting after 8 seconds.
 - `HUB_DEBUG_COOKIES=1` logs how many cookies each page's store holds (never their values).
 - `HUB_LOG_FILE=<path>` writes the log somewhere else (to test a second copy without mixing its log with your own).
 - `HUB_NO_UPDATES=1` stops an installed copy checking for updates.

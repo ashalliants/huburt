@@ -376,6 +376,7 @@ impl Core {
             s.next_wake = None;
         }
         Self::remember_signed_out(&mut self.settings, id, v);
+        if v && id == "calendar" { crate::calendar::clear(); }
         acts.push(Action::Save);
         crate::log(&format!("{id} {}", if v { "signed out" } else { "signed in again" }));
         if v {
@@ -461,6 +462,7 @@ impl Core {
             s.idle_deadline = None; s.wake_session = false; s.cred_wake = false; s.unread = 0; s.quiet = 0;
             s.last_checked = None; s.error = None; s.signed_out = false; s.keeping_online = false;
             Self::remember_signed_out(&mut self.settings, def.id, false);
+            if def.id == "calendar" { crate::calendar::clear(); }
             s.poll_gen += 1;
             if let Some(p) = &s.poller { p.reconfigure(None, true); }
             self.settings.disabled.push(def.id.to_string());
@@ -973,14 +975,32 @@ impl Hub {
                 });
             }
             "wake_ready" if value == serde_json::Value::Bool(true) => {
+                let read_meetings = self.with(|c, _| {
+                    let visible = c.is_visible(id);
+                    let Some(s) = c.svcs.get_mut(id) else { return false };
+                    if !s.wake_session || s.ready_fired { return false; }
+                    s.ready_fired = true;
+                    crate::log(&format!("{id} ready after {}s", s.wake_started.elapsed().as_secs()));
+                    c.extend_wake(id);
+                    // Calendar (out of sight): stay awake while its meetings are read (the `events` probe ends the wake)
+                    let read = id == "calendar" && !visible;
+                    if read { if let Some(s) = c.svcs.get_mut(id) { s.wake_deadline = Some(Instant::now() + Duration::from_secs(45)); } }
+                    read
+                });
+                if read_meetings { webviews::eval(self, id, crate::calendar::READ_JS); }
+            }
+            "events" if id == "calendar" => {
+                let meetings = crate::calendar::parse(&value);
                 self.with(|c, _| {
-                    if let Some(s) = c.svcs.get_mut(id) {
-                        if s.wake_session && !s.ready_fired {
-                            s.ready_fired = true;
-                            crate::log(&format!("{id} ready after {}s", s.wake_started.elapsed().as_secs()));
-                            c.extend_wake(id);
-                        }
-                    }
+                    // Only from the read this wake asked for (out of sight, after the page was ready). Checked and applied
+                    // under the core lock, which signing out and turning off also hold when they forget the meetings, so a
+                    // read can't land after them. (Each wake's page is closed when it ends, so an older read can't arrive.)
+                    let visible = c.is_visible(id);
+                    let Some(s) = c.svcs.get_mut(id) else { return };
+                    if !(s.wake_session && s.ready_fired && !visible && s.enabled && !s.signed_out) { return; }
+                    crate::calendar::set(meetings);
+                    // done: let the wake end now (the next tick closes the page)
+                    s.wake_deadline = Some(Instant::now());
                 });
             }
             "loggedout" | "loggedout_then_unload" => {

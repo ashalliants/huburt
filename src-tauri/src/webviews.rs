@@ -15,7 +15,7 @@ use tauri::{
 pub const SIDEBAR_W: f64 = 80.0;
 const OFFSCREEN_X: f64 = -20000.0;
 
-fn label(id: &str) -> String { format!("svc-{id}") }
+pub fn label(id: &str) -> String { format!("svc-{id}") }
 
 /// `HUB_TEST_STORES=1`: the pages use separate, empty logins, so a test copy run next to the Huburt you use never touches its
 /// sessions.
@@ -237,7 +237,7 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
     if hub.app.get_webview(&lbl).is_some() {
         return;
     }
-    let url: tauri::Url = def.url.parse().unwrap();
+    let url: tauri::Url = if background { def.background_url.unwrap_or(def.url) } else { def.url }.parse().unwrap();
     let mut b = WebviewBuilder::new(&lbl, WebviewUrl::External(url));
     // Each service keeps its own login, separate from the others
     #[cfg(target_os = "macos")]
@@ -271,6 +271,9 @@ fn create_service_now(hub: &Arc<Hub>, id: &'static str, background: bool) {
     }
     if let Some(js) = def.start_js {
         b = b.initialization_script(js);
+    }
+    if background {
+        if let Some(js) = def.background_start_js { b = b.initialization_script(js); }
     }
     if def.darken_with_filter {
         b = b.initialization_script(services::dark_filter_js(def.native_dark_class));

@@ -19,7 +19,7 @@ pub struct Banner {
 /// Something the user did with a banner.
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// A banner button: `action` is "reply" or "markRead"; `text` is the typed reply for "reply".
+    /// A banner button: `action` is "reply", "markRead" or "join" (a meeting reminder); `text` is the typed reply for "reply".
     Action {
         action: String,
         info: HashMap<String, String>,
@@ -58,12 +58,12 @@ fn toast_xml(banner: &Banner) -> String {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
     }
     let attribution = if banner.subtitle.is_empty() { String::new() } else { format!("<text placement=\"attribution\">{}</text>", esc(&banner.subtitle)) };
-    let actions = if banner.category.as_deref() == Some("slack.message") {
-        "<actions><input id=\"reply\" type=\"text\" placeHolderContent=\"Reply…\"/>\
+    let actions = match banner.category.as_deref() {
+        Some("slack.message") => "<actions><input id=\"reply\" type=\"text\" placeHolderContent=\"Reply…\"/>\
          <action content=\"Send\" arguments=\"reply\" activationType=\"foreground\" hint-inputId=\"reply\"/>\
-         <action content=\"Mark as Read\" arguments=\"markRead\" activationType=\"foreground\"/></actions>"
-    } else {
-        ""
+         <action content=\"Mark as Read\" arguments=\"markRead\" activationType=\"foreground\"/></actions>",
+        Some("calendar.meeting") => "<actions><action content=\"Join\" arguments=\"join\" activationType=\"foreground\"/></actions>",
+        _ => "",
     };
     format!(
         "<toast launch=\"open\" activationType=\"foreground\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>{attribution}</binding></visual>{actions}<audio src=\"ms-winsoundevent:Notification.Default\"/></toast>",
@@ -240,7 +240,20 @@ mod mac {
                     &NSArray::new(),
                     UNNotificationCategoryOptions::empty(),
                 );
-            center.setNotificationCategories(&NSSet::from_retained_slice(&[category]));
+            // Meeting reminders: a Join button (opens the call in the browser)
+            let join = UNNotificationAction::actionWithIdentifier_title_options(
+                &NSString::from_str("join"),
+                &NSString::from_str("Join"),
+                UNNotificationActionOptions::empty(),
+            );
+            let meeting =
+                UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                    &NSString::from_str("calendar.meeting"),
+                    &NSArray::from_retained_slice(&[join]),
+                    &NSArray::new(),
+                    UNNotificationCategoryOptions::empty(),
+                );
+            center.setNotificationCategories(&NSSet::from_retained_slice(&[category, meeting]));
 
             let auth = RcBlock::new(|granted: objc2::runtime::Bool, err: *mut NSError| {
                 eprintln!(
@@ -313,6 +326,13 @@ mod tests {
 
     fn banner(category: Option<&str>) -> Banner {
         Banner { title: "Sam in #ops".into(), subtitle: "Slack".into(), body: "deploy <now> & \"check\" it's up".into(), category: category.map(String::from), ..Default::default() }
+    }
+
+    #[test]
+    fn a_meeting_reminder_has_a_join_button() {
+        let xml = toast_xml(&banner(Some("calendar.meeting")));
+        assert!(xml.contains("<action content=\"Join\" arguments=\"join\""), "{xml}");
+        assert!(!xml.contains("reply"), "{xml}");
     }
 
     #[test]

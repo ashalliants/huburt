@@ -67,6 +67,11 @@ pub struct Service {
     pub name: &'static str,
     pub icon: &'static str,
     pub url: &'static str,
+    /// Loaded instead of `url` when the page is opened out of sight (Calendar's day view, which its reminders read: it always
+    /// shows today, even when weekends are hidden).
+    pub background_url: Option<&'static str>,
+    /// Extra JavaScript run as the page starts, only when it is opened out of sight (see `calendar::AWAKE_JS`).
+    pub background_start_js: Option<&'static str>,
     /// Links to these stay in the app; everything else opens in the browser.
     pub hosts: &'static [&'static str],
     /// Fixed, so each service keeps its own login across launches (macOS 14+ persistent data store).
@@ -166,6 +171,8 @@ pub static SERVICES: &[Service] = &[
     Service {
         id: "slack", name: "Slack", icon: "slack",
         url: "https://app.slack.com/client",
+        background_url: None,
+        background_start_js: None,
         hosts: &["slack.com", "slack-edge.com"],
         store: store(2), profile: "slack", user_agent: ua_chrome,
         lazy: true, page_only: false, has_poller: true, poll_while_loaded: true, poll_interval: 30,
@@ -182,6 +189,8 @@ pub static SERVICES: &[Service] = &[
     Service {
         id: "gmail", name: "Gmail", icon: "gmail",
         url: "https://mail.google.com/mail/u/0/",
+        background_url: None,
+        background_start_js: None,
         hosts: &["google.com", "gstatic.com", "googleusercontent.com"],
         store: store(1), profile: "gmail", user_agent: ua_safari,
         lazy: true, page_only: false, has_poller: true, poll_while_loaded: true, poll_interval: 60,
@@ -198,6 +207,8 @@ pub static SERVICES: &[Service] = &[
     Service {
         id: "whatsapp", name: "WhatsApp", icon: "whatsapp",
         url: "https://web.whatsapp.com",
+        background_url: None,
+        background_start_js: None,
         hosts: &["whatsapp.com", "whatsapp.net"],
         store: store(3), profile: "whatsapp", user_agent: ua_safari,
         lazy: true, page_only: false, has_poller: false, poll_while_loaded: false, poll_interval: 60,
@@ -217,11 +228,16 @@ pub static SERVICES: &[Service] = &[
         // The same Google login as Gmail (same store / profile), so signing in to one signs in to both
         id: "calendar", name: "Calendar", icon: "calendar",
         url: "https://calendar.google.com/calendar/u/0/r",
+        background_url: Some("https://calendar.google.com/calendar/u/0/r/day"),
+        background_start_js: Some(crate::calendar::AWAKE_JS),
         hosts: &["google.com", "gstatic.com", "googleusercontent.com"],
         store: store(1), profile: "gmail", user_agent: ua_safari,
         lazy: true, page_only: true, has_poller: false, poll_while_loaded: false, poll_interval: 60,
         unread_wording: "events",
-        sleep_cycle: None, wake_ready_js: None, logged_out_js: None,
+        // Every half hour it opens out of sight to read the meetings coming up (calendar.rs), then closes again
+        sleep_cycle: Some(SleepCycle { interval: 1800, awake_for: 60 }),
+        wake_ready_js: Some("location.hostname === 'calendar.google.com' && !!document.querySelector('[data-datekey]')"),
+        logged_out_js: Some("location.hostname !== 'calendar.google.com'"),
         // Calendar has its own dark theme, which follows the system
         darken_with_filter: false, native_dark_class: None,
         rendered_js: Some("location.hostname !== 'calendar.google.com' || !!document.querySelector('[data-eventchip], [role=\"grid\"], [role=\"main\"] [data-datekey]')"),
@@ -558,6 +574,18 @@ mod tests {
         assert!(cal.stays_in_app("calendar.google.com", in_app));
         assert!(cal.stays_in_app("accounts.google.com", Some(("accounts.google.com", "/signin"))), "signing in stays");
         assert!(is_call("Meet.Google.com") && !is_call("notzoom.us") && !is_call("google.com"));
+    }
+
+    #[test]
+    fn calendar_reads_meetings_from_todays_page_out_of_sight() {
+        let cal = service("calendar").unwrap();
+        // the day view always shows today, even when weekends are hidden in the week view
+        assert!(cal.background_url.is_some_and(|u| u.ends_with("/r/day")));
+        assert!(cal.background_start_js.is_some() && cal.sleep_cycle.is_some());
+        for other in ["slack", "gmail", "whatsapp"] {
+            let s = service(other).unwrap();
+            assert!(s.background_url.is_none() && s.background_start_js.is_none(), "{other}");
+        }
     }
 
     #[test]
