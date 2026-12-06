@@ -357,27 +357,55 @@ pub fn find_bar_js() -> &'static str {
     if (el.checkVisibility) return el.checkVisibility();
     return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   }
+  // The block (paragraph, cell, list item...) a text node sits in, so words split over <span>s still match but text
+  // in two different paragraphs doesn't run together
+  function blockOf(el, cache) {
+    var chain = [], b = null;
+    for (var e = el; e; e = e.parentElement) {
+      if (cache.has(e)) { b = cache.get(e); break; }
+      chain.push(e);
+      var d = getComputedStyle(e).display;
+      if (d.indexOf('inline') !== 0 && d !== 'contents') { b = e; break; }
+    }
+    chain.forEach(function (c) { cache.set(c, b); });
+    return b;
+  }
+  // Every match, also across neighbouring text nodes (<span>work</span><span>space</span> finds "workspace")
   function collect(q) {
     var found = [], needle = q.toLowerCase();
     var walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
       acceptNode: function (n) {
         var p = n.parentElement;
-        if (!p || p.closest('script,style,noscript,[data-hub-overlay]')) return NodeFilter.FILTER_REJECT;
+        if (!p || !n.data || p.closest('script,style,noscript,[data-hub-overlay]')) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       }
     });
-    var n, seen = new Map();
-    while ((n = walker.nextNode()) && found.length < 1000) {
-      var text = n.data.toLowerCase(), i = text.indexOf(needle);
-      if (i < 0) continue;
-      var p = n.parentElement;
+    var nodes = [], starts = [], text = '', blocks = new Map(), lastBlock, n;
+    while ((n = walker.nextNode())) {
+      var b = blockOf(n.parentElement, blocks);
+      if (nodes.length && b !== lastBlock) text += '\u0000';   // never matched: a search can't cross paragraphs
+      lastBlock = b;
+      nodes.push(n); starts.push(text.length);
+      text += n.data.toLowerCase();
+    }
+    // the node holding character `at` (the last node starting at or before it)
+    function nodeAt(at) {
+      var lo = 0, hi = nodes.length - 1;
+      while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (starts[mid] <= at) lo = mid; else hi = mid - 1; }
+      return lo;
+    }
+    var seen = new Map(), i = text.indexOf(needle);
+    while (i >= 0 && found.length < 1000) {
+      var a = nodeAt(i), z = nodeAt(i + needle.length - 1);
+      var p = nodes[a].parentElement;
       if (!seen.has(p)) seen.set(p, visible(p));
-      if (!seen.get(p)) continue;
-      while (i >= 0 && found.length < 1000) {
-        var r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + needle.length);
+      if (seen.get(p)) {
+        var r = document.createRange();
+        r.setStart(nodes[a], i - starts[a]);
+        r.setEnd(nodes[z], Math.min(i + needle.length - starts[z], nodes[z].data.length));
         found.push(r);
-        i = text.indexOf(needle, i + needle.length);
       }
+      i = text.indexOf(needle, i + needle.length);
     }
     return found;
   }
